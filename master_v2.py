@@ -36,6 +36,7 @@ _spec = importlib.util.spec_from_file_location("run_mod", HERE / "run.py")
 run = importlib.util.module_from_spec(_spec)
 sys.modules["run_mod"] = run
 _spec.loader.exec_module(run)          # run.py hooks itself into main-4.py on import
+run._find_photo = lambda: None   # welcome message is text only (no photo)
 bot_main = run.bot_main
 log = run.log
 STARTED = time.time()
@@ -246,19 +247,16 @@ async def send_promo(app):
         return "No channel connected."
     try:
         text = promo_html()
-        photo = run._find_photo()          # same banner image the welcome message uses
-        if photo:
+        fid = CFG.get("promo_photo")        # set by admin: send the photo to the bot with caption /promophoto
+        if fid:
             cap_ok = len(re.sub(r"<[^>]+>", "", text)) <= 1000   # Telegram caption limit is 1024
             try:
-                sent = await app.bot.send_photo(
-                    CFG["channel_id"], app.bot_data.get("promo_file_id") or photo.read_bytes(),
-                    caption=text if cap_ok else None, parse_mode="HTML" if cap_ok else None)
-                app.bot_data["promo_file_id"] = sent.photo[-1].file_id
+                await app.bot.send_photo(CFG["channel_id"], fid,
+                                         caption=text if cap_ok else None, parse_mode="HTML" if cap_ok else None)
                 if cap_ok:
                     return "✅ Promotional message sent."   # photo + unchanged text in one post
             except TelegramError as exc:
-                app.bot_data.pop("promo_file_id", None)      # photo failed: still send the text below
-                run.log.warning("promo photo failed: %s", type(exc).__name__)
+                run.log.warning("promo photo failed: %s", type(exc).__name__)   # still send the text below
         await app.bot.send_message(CFG["channel_id"], text, parse_mode="HTML",
                                    link_preview_options=run.NO_PREVIEW)
         return "✅ Promotional message sent."
@@ -1723,6 +1721,16 @@ async def master_boot(app):
              CFG["channel_id"] or "none", "ON" if CFG["promo_on"] else "OFF", CFG["promo_hours"])
 
 
+async def on_promo_photo(update, context):
+    msg, user = update.effective_message, update.effective_user
+    if not user or user.id not in set(context.application.bot_data["settings"].admin_ids):
+        return
+    CFG["promo_photo"] = msg.photo[-1].file_id
+    await cfg_save(context.application)
+    await msg.reply_text("✅ Promo photo saved. Every channel promotion will now be sent with this photo.")
+    raise ApplicationHandlerStop
+
+
 _prev_build = bot_main.build_application
 _prev_http = bot_main.make_http_app
 
@@ -1736,6 +1744,7 @@ def _build(settings, polling):
     app.add_handler(CallbackQueryHandler(block_member_start, pattern=r"^sig:start$"), group=-1)
     app.add_handler(CommandHandler("startsignals", block_member_start), group=-1)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & private, on_text), group=-1)
+    app.add_handler(MessageHandler(filters.PHOTO & private & filters.CaptionRegex(r"(?i)^/?promophoto"), on_promo_photo), group=-1)
     app.add_handler(CallbackQueryHandler(on_menu, pattern=r"^m:"))
     app.add_handler(CallbackQueryHandler(on_edit, pattern=r"^e:"))
     app.add_handler(CallbackQueryHandler(on_toggle, pattern=r"^t:"))
