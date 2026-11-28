@@ -245,7 +245,21 @@ async def send_promo(app):
     if not CFG["channel_id"]:
         return "No channel connected."
     try:
-        await app.bot.send_message(CFG["channel_id"], promo_html(), parse_mode="HTML",
+        text = promo_html()
+        photo = run._find_photo()          # same banner image the welcome message uses
+        if photo:
+            cap_ok = len(re.sub(r"<[^>]+>", "", text)) <= 1000   # Telegram caption limit is 1024
+            try:
+                sent = await app.bot.send_photo(
+                    CFG["channel_id"], app.bot_data.get("promo_file_id") or photo.read_bytes(),
+                    caption=text if cap_ok else None, parse_mode="HTML" if cap_ok else None)
+                app.bot_data["promo_file_id"] = sent.photo[-1].file_id
+                if cap_ok:
+                    return "✅ Promotional message sent."   # photo + unchanged text in one post
+            except TelegramError as exc:
+                app.bot_data.pop("promo_file_id", None)      # photo failed: still send the text below
+                run.log.warning("promo photo failed: %s", type(exc).__name__)
+        await app.bot.send_message(CFG["channel_id"], text, parse_mode="HTML",
                                    link_preview_options=run.NO_PREVIEW)
         return "✅ Promotional message sent."
     except TelegramError as exc:
