@@ -359,7 +359,7 @@ def build_caption(pair, tf, res, entry_ts, aligned=False, test=False):
         if key not in _PENDING_KEYS:
             _PENDING_KEYS.add(key)
             PENDING.append({"pair": pair, "dir": res["direction"], "t0": int(t0) - int(t0) % 60,
-                            "exp": int(run.EXPIRY.get(tf, 2)), "born": time.time()})
+                            "exp": int(run.EXPIRY.get(tf, 2)), "tf": tf, "born": time.time()})
     return "<b>" + html.escape("\n".join(lines)) + "</b>"
 
 
@@ -1189,6 +1189,12 @@ def _clamp(x, lo=-1.0, hi=1.0):
 STRENGTH = {}                                   # pair -> (analysis strength 0-100, time): who is closest to a signal
 _CUR = contextvars.ContextVar("cur_pair", default=None)
 _APP = None
+try:                                   # optional add-on: signal status monitor (status_monitor.py)
+    import status_monitor as sm
+    sm.POOL_FN = run._pool
+except Exception as _exc:  # noqa: BLE001
+    sm = None
+    run.log.warning("status_monitor not loaded: %s", type(_exc).__name__)
 
 
 _LEVELS = {1: (62, 18, 6), 2: (50, 13, 5), 3: (38, 9, 4)}      # volume -> (min score, min ADX, min agreeing checks)
@@ -1593,6 +1599,30 @@ async def ensure_outcomes(pool):
     await pool.execute("CREATE TABLE IF NOT EXISTS master_outcomes (k TEXT PRIMARY KEY, pair TEXT, r TEXT, ts BIGINT)")
 
 
+async def _sm_result(sig, res):
+    if sm is None:
+        return
+    try:
+        await sm.record_result(_APP, sig, res)
+    except Exception as exc:  # noqa: BLE001  - monitoring must never affect the signal bot
+        run.log.warning("status monitor result failed: %s", type(exc).__name__)
+
+
+async def _sm_loop(app):
+    await sm.monitor_loop(app, PENDING)
+
+
+async def monitor_cmd(update, context):
+    if not adm(update, context):
+        return
+    if sm is None:
+        await update.effective_message.reply_text("Status monitor module is not loaded.")
+    else:
+        test = bool(context.args and context.args[0].lower() == "test")
+        await update.effective_message.reply_text(await sm.status_text(context.application, test=test))
+    raise ApplicationHandlerStop
+
+
 async def settle_pair(pair, candles):
     """CALL wins if the price at expiry is above the entry price, PUT if below, equal = draw (not counted)."""
     if not PENDING or _APP is None:
@@ -1607,9 +1637,11 @@ async def settle_pair(pair, candles):
         if a is None or z is None:
             if now - sig["born"] > 4 * 3600:
                 PENDING.remove(sig)                    # data for it never arrived: forget it, never guess
+                await _sm_result(sig, "X")
             continue
         PENDING.remove(sig)
         if z["c"] == a["o"]:
+            await _sm_result(sig, "D")
             continue
         won = (z["c"] > a["o"]) if sig["dir"] == "CALL" else (z["c"] < a["o"])
         pool = run._pool(_APP)
@@ -1617,6 +1649,7 @@ async def settle_pair(pair, candles):
             await ensure_outcomes(pool)
             await pool.execute("INSERT INTO master_outcomes (k, pair, r, ts) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
                                f"{pair}|{sig['t0']}|{sig['dir']}", pair, "W" if won else "L", sig["t0"])
+        await _sm_result(sig, "W" if won else "L")
 
 
 def _verdict(w, l):
@@ -1721,6 +1754,8 @@ async def master_boot(app):
     asyncio.get_running_loop().create_task(force_off_at_boot(app))
     app.bot_data["rotate_task"] = asyncio.get_running_loop().create_task(run._forever("rotate", rotate_loop, app))
     app.bot_data["master_task"] = asyncio.get_running_loop().create_task(run._forever("promo", promo_loop, app))
+    if sm is not None:
+        app.bot_data["sm_task"] = asyncio.get_running_loop().create_task(run._forever("monitor", _sm_loop, app))
     log.info("master upgrade ready | channel %s | promo %s every %sh",
              CFG["channel_id"] or "none", "ON" if CFG["promo_on"] else "OFF", CFG["promo_hours"])
 
@@ -1748,6 +1783,7 @@ def _build(settings, polling):
     app.add_handler(CallbackQueryHandler(on_trader, pattern=r"^tr:"))
     app.add_handler(CallbackQueryHandler(on_result_btn, pattern=r"^rs:"))
     app.add_handler(CommandHandler("result", result_cmd), group=-1)
+    app.add_handler(CommandHandler("monitor", monitor_cmd), group=-1)
     app.add_handler(CallbackQueryHandler(on_decision_wrap, pattern=r"^(ok|no):.{1,60}$"), group=-1)
     app.add_handler(CommandHandler("trader", cmd_trader), group=-1)   # replaces the old one-ID-only /trader for admins
     for name, fn in [("admin", panel_cmd("home")), ("edit", panel_cmd("edit")), ("forwardchannel", panel_cmd("fwd")),
