@@ -59,6 +59,8 @@ async def _ensure(pool):
         "note TEXT, announced BOOLEAN NOT NULL DEFAULT FALSE, tries INT NOT NULL DEFAULT 0, "
         "created BIGINT NOT NULL, resolved BIGINT)")
     await pool.execute("CREATE TABLE IF NOT EXISTS sm_posted (k TEXT PRIMARY KEY, ts BIGINT NOT NULL)")
+    await pool.execute("UPDATE sm_signals SET result='DRAW', note='closed at the entry price (refund)' "
+                       "WHERE result='UNKNOWN' AND note LIKE 'closed at the entry price%'")
     _READY = True
 
 
@@ -84,10 +86,15 @@ async def record_result(app, sig, res):
     await _ensure(pool)
     await _upsert(pool, sig)
     result, note = {"W": ("WIN", None), "L": ("LOSS", None),
-                    "D": ("UNKNOWN", "closed at the entry price (even)"),
-                    "X": ("UNKNOWN", "market data unavailable")}[res]
-    await pool.execute("UPDATE sm_signals SET result=$2, note=$3, resolved=$4 WHERE k=$1 AND result='PENDING'",
-                       _key(sig), result, note, int(time.time()))
+                    "D": ("DRAW", "closed at the entry price (refund)"),
+                    "X": ("UNKNOWN", "no result received")}[res]
+    now = int(time.time())
+    # a late result may also correct an earlier "no result received" (and is announced again if still fresh)
+    await pool.execute(
+        "UPDATE sm_signals SET result=$2, note=$3, resolved=$4, "
+        "announced=CASE WHEN result='PENDING' THEN announced ELSE (created < $5) END "
+        "WHERE k=$1 AND (result='PENDING' OR (result='UNKNOWN' AND note='no result received'))",
+        _key(sig), result, note, now, now - MAX_AGE_MIN * 60)
 
 
 async def _window(pool):
@@ -99,7 +106,7 @@ async def _window(pool):
 
 # ----------------------------------------------------------------------------- text
 def _counts(rows):
-    c = {"WIN": 0, "LOSS": 0, "PENDING": 0, "UNKNOWN": 0}
+    c = {"WIN": 0, "LOSS": 0, "DRAW": 0, "PENDING": 0, "UNKNOWN": 0}
     for r in rows:
         c[r["result"]] = c.get(r["result"], 0) + 1
     return c
@@ -140,7 +147,7 @@ def _partial_lines(c, total):
     if c["UNKNOWN"]:
         out.append(f"⚠️ Result unavailable: {c['UNKNOWN']} signal(s)")
     if c["PENDING"] or c["UNKNOWN"]:
-        out.append(f"Status: Partial results ({c['WIN'] + c['LOSS']} of {total} confirmed)")
+        out.append(f"Status: Partial results ({total - c['PENDING'] - c['UNKNOWN']} of {total} confirmed)")
     return out
 
 
@@ -167,7 +174,7 @@ def _upto(rows, row):
 
 
 def _stat_lines(c):
-    return [f"✅ Wins {c['WIN']}  |  ❌ Losses {c['LOSS']}",
+    return [f"✅ Wins {c['WIN']}  |  ❌ Losses {c['LOSS']}" + (f"  |  🤝 Draws {c['DRAW']}" if c["DRAW"] else ""),
             f"⏳ Pending {c['PENDING']}  |  ⚠️ Unknown {c['UNKNOWN']}",
             f"🎯 Win rate {_rate(c)}"]
 
@@ -183,6 +190,8 @@ def result_text(rows, row):
         verdict = "✅ WIN"
     elif res == "LOSS":
         verdict = "❌ LOSS"
+    elif res == "DRAW":
+        verdict = "🤝 DRAW (closed at the entry price, stake refunded)"
     else:
         verdict = "⚠️ Result unavailable" + (f" ({row['note']})" if row.get("note") else "")
     c = _counts(rows)
@@ -194,6 +203,8 @@ def result_text(rows, row):
     lines += _partial_lines(c, len(rows))
     if res == "LOSS":
         lines.append("Status: Last signal ended in a loss (win streak reset)")
+    elif res == "DRAW":
+        lines.append("Status: Draw - not a win or a loss (win streak reset)")
     elif res == "WIN" and streak >= STREAK_TARGET:
         lines.append(f"Status: {streak} wins in a row (no guarantee for future signals)")
     elif res == "WIN":
@@ -216,7 +227,7 @@ def streak_card(rows, row):
     c = _counts(rows)
     return "\n".join([f"🔥 {_bold('CONSISTENCY')}: {_bold(n)} {_bold('WINS')} 🔥", LINE, ticks, "",
                       f"🏆 {n} wins in a row",
-                      f"📊 Session: ✅ {c['WIN']} | ❌ {c['LOSS']} | ⏳ {c['PENDING']} | ⚠️ {c['UNKNOWN']}",
+                      f"📊 Session: ✅ {c['WIN']} | ❌ {c['LOSS']}" + (f" | 🤝 {c['DRAW']}" if c["DRAW"] else "") + f" | ⏳ {c['PENDING']} | ⚠️ {c['UNKNOWN']}",
                       f"🎯 Win rate {_rate(c)}", LINE, "ℹ️ Estimated results · no guarantee"])
 
 
@@ -267,11 +278,51 @@ async def _register(pool, pending):
         _KNOWN.clear()
 
 
-async def _expire_stale(pool):
+async def _expire_stale(pool, pending):
+    """PENDING -> UNKNOWN only when the bot is no longer tracking the signal (it is not in its live list)."""
+    now = int(time.time())
+    live = {_key(s) for s in pending}
+    rows = await pool.fetch("SELECT k FROM sm_signals WHERE result='PENDING' AND entry_ts + COALESCE(exp_min, 2) * 60 + $1 < $2",
+                            UNKNOWN_AFTER_MIN * 60, now)
+    for r in rows:
+        if r["k"] not in live:
+            await pool.execute("UPDATE sm_signals SET result='UNKNOWN', note='no result received', resolved=$2 "
+                               "WHERE k=$1 AND result='PENDING'", r["k"], now)
+
+
+async def _reconcile(pool):
+    """The bot's own settlement table (master_outcomes) is the source of truth for WIN/LOSS."""
     now = int(time.time())
     await pool.execute(
-        "UPDATE sm_signals SET result='UNKNOWN', note='no result received', resolved=$1 "
-        "WHERE result='PENDING' AND entry_ts + COALESCE(exp_min, 2) * 60 + $2 < $1", now, UNKNOWN_AFTER_MIN * 60)
+        "UPDATE sm_signals s SET result = CASE o.r WHEN 'W' THEN 'WIN' ELSE 'LOSS' END, note=NULL, resolved=$1, "
+        "announced=(s.created < $2) FROM master_outcomes o "
+        "WHERE o.k = s.k AND s.result IN ('PENDING', 'UNKNOWN')", now, now - MAX_AGE_MIN * 60)
+
+
+_REHYDRATED = False
+
+
+async def _rehydrate(pool, pending):
+    """After a restart, hand recent unsettled signals back to the bot so its own settlement can finish them."""
+    global _REHYDRATED
+    if _REHYDRATED:
+        return
+    _REHYDRATED = True
+    now = int(time.time())
+    live = {_key(s) for s in pending}
+    rows = await pool.fetch(
+        "SELECT k, pair, tf, direction, entry_ts, exp_min FROM sm_signals WHERE entry_ts > $1 AND "
+        "(result='PENDING' OR (result='UNKNOWN' AND note='no result received'))", now - 3 * 3600)
+    for r in rows:
+        if r["k"] in live:
+            continue
+        pending.append({"pair": r["pair"], "dir": r["direction"], "t0": int(r["entry_ts"]),
+                        "exp": int(r["exp_min"] or 2), "tf": r["tf"], "born": time.time()})
+        await pool.execute("UPDATE sm_signals SET result='PENDING', note=NULL, resolved=NULL, announced=FALSE "
+                           "WHERE k=$1 AND result='UNKNOWN'", r["k"])
+        _KNOWN.add(r["k"])
+    if rows:
+        log.info("status monitor restored %d unsettled signal(s)", len(rows))
 
 
 async def _announce(app, pool):
@@ -321,7 +372,9 @@ async def _cycle(app, pending, st):
         return
     await _ensure(pool)
     await _register(pool, pending)
-    await _expire_stale(pool)
+    await _reconcile(pool)
+    await _rehydrate(pool, pending)
+    await _expire_stale(pool, pending)
     now = time.time()
     if st["ok"] is None or now - st["at"] >= (1800 if st["ok"] else 60):
         ok, msg = await check_channel(app)
