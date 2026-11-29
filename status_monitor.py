@@ -144,32 +144,53 @@ def _partial_lines(c, total):
     return out
 
 
-FOOT = "ℹ️ Estimated from market candles; the broker price can differ. Not financial advice."
+FOOT = "ℹ️ Estimated from market candles · not financial advice"
+LINE = "━" * 16
+
+
+def _bold(s):
+    out = []
+    for ch in str(s):
+        if "A" <= ch <= "Z":
+            out.append(chr(0x1D5D4 + ord(ch) - 65))
+        elif "a" <= ch <= "z":
+            out.append(chr(0x1D5EE + ord(ch) - 97))
+        elif "0" <= ch <= "9":
+            out.append(chr(0x1D7EC + ord(ch) - 48))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _upto(rows, row):
+    return [row] + [r for r in rows if r["k"] != row["k"] and r["entry_ts"] <= row["entry_ts"]]
+
+
+def _stat_lines(c):
+    return [f"✅ Wins {c['WIN']}  |  ❌ Losses {c['LOSS']}",
+            f"⏳ Pending {c['PENDING']}  |  ⚠️ Unknown {c['UNKNOWN']}",
+            f"🎯 Win rate {_rate(c)}"]
 
 
 def result_text(rows, row):
     """One message for one finished signal. rows = session rows (newest first)."""
-    upto = [row] + [r for r in rows if r["k"] != row["k"] and r["entry_ts"] <= row["entry_ts"]]
+    upto = _upto(rows, row)
     streak = _streak(upto, False)
     res = row["result"]
     tf = TF_LABEL.get(row["tf"], row["tf"] or "-")
     when = datetime.fromtimestamp(row["entry_ts"], timezone.utc).strftime("%H:%M UTC")
-    if res == "WIN" and streak >= STREAK_TARGET:
-        head = f"🔥 Consistency Update: {streak} Consecutive Wins"
-    else:
-        head = "📊 LIVE SIGNAL UPDATE"
     if res == "WIN":
         verdict = "✅ WIN"
     elif res == "LOSS":
         verdict = "❌ LOSS"
     else:
         verdict = "⚠️ Result unavailable" + (f" ({row['note']})" if row.get("note") else "")
-    c, block = _block(rows)
-    lines = [head, "", f"Pair: {row['pair']}", f"Direction: {row['direction']}", f"Timeframe: {tf}",
-             f"Entry: {when}", f"Result: {verdict}", f"Recent Results: {_recent(upto)}"]
-    if res == "WIN" and streak >= STREAK_TARGET:
-        lines.append(f"🔥 Consistency: {streak} Consecutive Wins")
-    lines += ["", f"Session Summary (last {SESSION_HOURS:g}h):"] + block
+    c = _counts(rows)
+    dot = "🟢" if row["direction"] == "CALL" else "🔴"
+    lines = [f"📊 {_bold('LIVE SIGNAL UPDATE')}", LINE, f"💱 {row['pair']}",
+             f"{dot} {row['direction']}  ·  ⏱ {tf}  ·  🕐 {when}", f"🏁 Result: {verdict}",
+             f"🔗 Recent: {_recent(upto)}", LINE, f"📈 {_bold('SESSION')} (last {SESSION_HOURS:g}h)",
+             f"🧾 Total signals {len(rows)}"] + _stat_lines(c)
     lines += _partial_lines(c, len(rows))
     if res == "LOSS":
         lines.append("Status: Last signal ended in a loss (win streak reset)")
@@ -179,17 +200,34 @@ def result_text(rows, row):
         lines.append("Status: Last signal won")
     else:
         lines.append("Status: Result could not be confirmed")
-    lines += ["", FOOT]
+    lines += [LINE, FOOT]
     return "\n".join(lines)
 
 
+def streak_card(rows, row):
+    """Short, shareable card. Only for a WIN that reaches the streak target."""
+    if row["result"] != "WIN":
+        return None
+    n = _streak(_upto(rows, row), False)
+    if n < STREAK_TARGET:
+        return None
+    shown = min(n, 10)
+    ticks = " ".join(["✅"] * shown) + (f"  +{n - shown}" if n > shown else "")
+    c = _counts(rows)
+    return "\n".join([f"🔥 {_bold('CONSISTENCY')}: {_bold(n)} {_bold('WINS')} 🔥", LINE, ticks, "",
+                      f"🏆 {n} wins in a row",
+                      f"📊 Session: ✅ {c['WIN']} | ❌ {c['LOSS']} | ⏳ {c['PENDING']} | ⚠️ {c['UNKNOWN']}",
+                      f"🎯 Win rate {_rate(c)}", LINE, "ℹ️ Estimated results · no guarantee"])
+
+
 def summary_text(rows):
-    c, block = _block(rows)
-    lines = [f"📊 SESSION SUMMARY (last {SESSION_HOURS:g}h)", ""] + block
-    lines += [f"Current Win Streak: {_streak(rows, True)}", f"Recent Results: {_recent(rows)}"]
+    c = _counts(rows)
+    lines = [f"📊 {_bold('SESSION SUMMARY')} · last {SESSION_HOURS:g}h", LINE,
+             f"🧾 Total signals {len(rows)}"] + _stat_lines(c)
+    lines += [f"🔥 Win streak {_streak(rows, True)}", f"🔗 Recent: {_recent(rows)}"]
     extra = _partial_lines(c, len(rows))
     lines += extra if extra else ["Status: All results confirmed"]
-    lines += ["", FOOT]
+    lines += [LINE, FOOT]
     return "\n".join(lines)
 
 
@@ -246,10 +284,17 @@ async def _announce(app, pool):
         got = await pool.fetchrow("UPDATE sm_signals SET announced=TRUE WHERE k=$1 AND NOT announced RETURNING k", r["k"])
         if not got:
             continue                                                            # already claimed: no duplicate
-        ok = await _post(app, result_text(await _window(pool), dict(r)))
+        win = await _window(pool)
+        ok = await _post(app, result_text(win, dict(r)))
         if not ok:
             await pool.execute("UPDATE sm_signals SET announced=FALSE, tries=tries+1 WHERE k=$1", r["k"])
             return                                                              # retry on the next cycle
+        card = streak_card(win, dict(r))
+        if card:                                                                # separate, shareable streak card
+            await asyncio.sleep(1.5)
+            if not await _post(app, card):
+                await asyncio.sleep(5)
+                await _post(app, card)
         await asyncio.sleep(1.5)
 
 
