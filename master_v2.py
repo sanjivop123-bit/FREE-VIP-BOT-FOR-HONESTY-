@@ -1348,7 +1348,33 @@ async def rotate_loop(app):
         run.PAIRS[:] = hot + pick + [p for p in rest if p not in pick]
 
 
-run.evaluate, run.td_candles, run.safe_check, run.set_engine = strong_evaluate, td_candles, safe_check, set_engine
+# Pairs that are LIVE (not OTC-only) on Quotex on weekdays (checked on a Quotex screen recording)
+QUOTEX_LIVE = ("EUR/USD GBP/USD USD/JPY USD/CHF USD/CAD AUD/USD EUR/JPY EUR/CHF EUR/CAD EUR/AUD GBP/JPY GBP/CHF "
+               "GBP/CAD GBP/AUD AUD/CAD AUD/JPY AUD/CHF CAD/JPY CHF/JPY").split()
+
+
+def _signal_window_ok(n=None):
+    """Real-market pairs only: Mon-Fri inside SIGNAL_HOURS_UTC (default 7-17 = London + New York hours).
+    Weekend and the thin-liquidity hours after the weekly open give no signal. SIGNAL_HOURS_UTC=off disables the hours filter."""
+    n = n or datetime.now(timezone.utc)
+    wd, h = n.weekday(), n.hour + n.minute / 60
+    if wd == 5 or (wd == 6 and h < 22) or (wd == 4 and h >= 22):
+        return False                                   # forex market closed
+    spec = (os.getenv("SIGNAL_HOURS_UTC") or "7-17").strip().lower()
+    if spec in ("off", "all", "0-24"):
+        return True
+    try:
+        a, b = (float(x) for x in spec.split("-"))
+    except ValueError:
+        return True
+    return a <= h < b
+
+
+def gated_evaluate(candles):
+    return strong_evaluate(candles) if _signal_window_ok() else None
+
+
+run.evaluate, run.td_candles, run.safe_check, run.set_engine = gated_evaluate, td_candles, safe_check, set_engine
 run.TIMEFRAMES[:] = ["1min"]                       # only 2-minute signals (1M candles)
 run.EXPIRY["1min"], run.MIN_SCORE_TF["1min"], run.REQUIRE_ALIGN = 2, 4, False
 
@@ -1749,6 +1775,15 @@ async def master_boot(app):
     if CFG.get("pairs_v") != 6:                    # one time: Twelve Data is on again -> the 28 core forex pairs
         CFG["vals"]["pairs"], CFG["pairs_v"] = list(ALL_PAIRS), 6
         SETTINGS["pairs"][3](CFG["vals"]["pairs"])
+        await cfg_save(app)
+    if CFG.get("pairs_v") != 7:                    # one time: only pairs that are live (not OTC-only) on Quotex on weekdays
+        CFG["vals"]["pairs"], CFG["pairs_v"] = list(QUOTEX_LIVE), 7
+        SETTINGS["pairs"][3](CFG["vals"]["pairs"])
+        await cfg_save(app)
+    if CFG.get("acc_v") != 1:                      # one time: accuracy first -> strong volume + 5 min cooldown per pair
+        CFG["volume"], CFG["acc_v"] = 1, 1
+        CFG["vals"]["cool1"] = 5
+        SETTINGS["cool1"][3](5)
         await cfg_save(app)
     app.bot_data["otc_boot"] = asyncio.get_running_loop().create_task(otc_boot(app))     # OTC data: stream + paced REST
     asyncio.get_running_loop().create_task(force_off_at_boot(app))
