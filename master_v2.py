@@ -1192,6 +1192,7 @@ _APP = None
 try:                                   # optional add-on: signal status monitor (status_monitor.py)
     import status_monitor as sm
     sm.POOL_FN = run._pool
+    sm.RENDER, sm.TZ_OFFSET = run.render_chart, run.UTC_OFFSET_MIN
 except Exception as _exc:  # noqa: BLE001
     sm = None
     run.log.warning("status_monitor not loaded: %s", type(_exc).__name__)
@@ -1697,11 +1698,11 @@ async def ensure_outcomes(pool):
     await pool.execute("CREATE TABLE IF NOT EXISTS master_outcomes (k TEXT PRIMARY KEY, pair TEXT, r TEXT, ts BIGINT)")
 
 
-async def _sm_result(sig, res):
+async def _sm_result(sig, res, candles=None, z=None):
     if sm is None:
         return
     try:
-        await sm.record_result(_APP, sig, res)
+        await sm.record_result(_APP, sig, res, candles, z)
     except Exception as exc:  # noqa: BLE001  - monitoring must never affect the signal bot
         run.log.warning("status monitor result failed: %s", type(exc).__name__)
 
@@ -1739,7 +1740,7 @@ async def settle_pair(pair, candles):
             continue
         PENDING.remove(sig)
         if z["c"] == a["o"]:
-            await _sm_result(sig, "D")
+            await _sm_result(sig, "D", candles, z)
             continue
         won = (z["c"] > a["o"]) if sig["dir"] == "CALL" else (z["c"] < a["o"])
         pool = run._pool(_APP)
@@ -1747,7 +1748,7 @@ async def settle_pair(pair, candles):
             await ensure_outcomes(pool)
             await pool.execute("INSERT INTO master_outcomes (k, pair, r, ts) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
                                f"{pair}|{sig['t0']}|{sig['dir']}", pair, "W" if won else "L", sig["t0"])
-        await _sm_result(sig, "W" if won else "L")
+        await _sm_result(sig, "W" if won else "L", candles, z)
 
 
 def _verdict(w, l):
