@@ -1347,6 +1347,10 @@ async def td_candles(symbol, interval, give_up_at=None):
     data = resp.json()
     if data.get("status") == "error" or "values" not in data:
         code = data.get("code")
+        if code == 401:                                  # this API key is wrong/disabled: ignore the KEY, never block the pair
+            POOL.lims[ki].day_blocked = True
+            run.log.warning("Twelve Data key #%d was rejected (401) and is ignored until restart", ki + 1)
+            raise run.RateLimited("one API key was rejected")
         if code == 429:
             daily = "day" in str(data.get("message", "")).lower()
             POOL.lims[ki].penalize(daily=daily)
