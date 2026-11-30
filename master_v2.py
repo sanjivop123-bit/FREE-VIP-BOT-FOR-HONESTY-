@@ -1269,19 +1269,87 @@ def strong_evaluate(candles):
             "flat": flat, "analysis": "SHORT: " + ", ".join(items), "strength": round(strength)}
 
 
+def _td_keys():
+    """TWELVE_DATA_API_KEY (main) + optional TWELVE_DATA_API_KEY_2 .. _6 or a comma list in TWELVE_DATA_API_KEYS."""
+    keys = [run.TD_KEY] if run.TD_KEY else []
+    extra = [os.environ.get(f"TWELVE_DATA_API_KEY_{i}", "") for i in range(2, 7)]
+    extra += (os.environ.get("TWELVE_DATA_API_KEYS", "") or "").split(",")
+    for k in extra:
+        k = k.strip()
+        if k and k not in keys:
+            keys.append(k)
+    return keys
+
+
+class KeyPool:
+    """Spreads the Twelve Data requests over several keys. Every key keeps its own per-minute and daily limiter."""
+
+    def __init__(self, keys):
+        self.keys = keys
+        self.lims = [run.RateLimiter(run.TD_RPM, run.TD_DAILY_LIMIT) for _ in keys]
+        self.rr = 0
+
+    @staticmethod
+    def _wait(lim):
+        mono = time.monotonic()
+        if mono < lim.blocked_until:
+            return lim.blocked_until - mono
+        if lim.used_recent() < lim.rpm:
+            return 0.0
+        return lim.stamps[0] + lim.window - mono + 0.05
+
+    async def acquire(self, give_up_at=None):
+        n = len(self.lims)
+        while True:
+            alive = [i for i in range(n) if not self.lims[i].day_exhausted()]
+            if not alive:
+                raise run.DailyLimit()
+            waits = {i: self._wait(self.lims[i]) for i in alive}
+            ready = [i for i in alive if waits[i] == 0.0]
+            if ready:
+                i = min(ready, key=lambda x: (x - self.rr) % n)
+                self.rr = (i + 1) % n
+                await self.lims[i].acquire(give_up_at)
+                return i
+            w = min(waits.values())
+            if give_up_at is not None and run._now() + w > give_up_at:
+                raise run.TooLate()
+            await asyncio.sleep(w)
+
+    # same read-only interface as run.RateLimiter (used by the status texts and the worker)
+    def used_recent(self):
+        return sum(x.used_recent() for x in self.lims)
+
+    def used_today(self):
+        return sum(x.used_today() for x in self.lims)
+
+    def day_exhausted(self):
+        return all(x.day_exhausted() for x in self.lims)
+
+
+POOL = KeyPool(_td_keys())
+if POOL.keys:
+    run.TD_RPM, run.TD_DAILY_LIMIT = run.TD_RPM * len(POOL.keys), run.TD_DAILY_LIMIT * len(POOL.keys)
+    run.LIMITER = POOL
+    run.log.info("Twelve Data keys in use: %d", len(POOL.keys))
+
+
 async def td_candles(symbol, interval, give_up_at=None):
     """Twelve Data candles (regular forex pairs). 300 candles are still ONE credit; the 5M trend is built from them."""
     if _APP is not None and not run.engine_on(_APP) and _APP.bot_data.get("manual_until", 0) < time.time():
         raise RuntimeError("engine is stopped")          # stopped = zero API credits used
-    await run.LIMITER.acquire(give_up_at)
+    manual = _APP is not None and _APP.bot_data.get("manual_until", 0) >= time.time()
+    if not manual and not _signal_window_ok() and not any(s["pair"] == symbol for s in PENDING):
+        raise RuntimeError("outside signal hours")       # no API credit spent outside the trading window
+    ki = await POOL.acquire(give_up_at)
     resp = await run._http().get("https://api.twelvedata.com/time_series", params={
-        "symbol": symbol, "interval": interval, "outputsize": 300, "timezone": "UTC", "apikey": run.TD_KEY})
+        "symbol": symbol, "interval": interval, "outputsize": 300, "timezone": "UTC", "apikey": POOL.keys[ki]})
     data = resp.json()
     if data.get("status") == "error" or "values" not in data:
         code = data.get("code")
         if code == 429:
             daily = "day" in str(data.get("message", "")).lower()
-            run.LIMITER.penalize(daily=daily)
+            POOL.lims[ki].penalize(daily=daily)
             raise run.RateLimited("daily budget" if daily else "per-minute limit")
         raise RuntimeError(f"Twelve Data error code {code}")
     out = [{"t": datetime.strptime(v["datetime"][:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc),
