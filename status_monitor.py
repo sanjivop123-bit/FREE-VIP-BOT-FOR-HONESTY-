@@ -24,6 +24,9 @@ from telegram.error import RetryAfter, TelegramError
 
 log = logging.getLogger("status_monitor")
 POOL_FN = None                      # master_v2 sets this to run._pool
+RENDER = None                       # master_v2 sets this to run.render_chart (candlestick PNG)
+TZ_OFFSET = 0                       # minutes, for the chart time labels
+_CHARTS = {}                        # signal key -> chart PNG, waiting to be posted with its result
 
 
 def _num(name, default, cast=int):
@@ -43,6 +46,17 @@ SESSION_HOURS = max(1.0, _num("SM_SESSION_HOURS", 12, float))
 STREAK_TARGET = max(2, _num("SM_STREAK_TARGET", 4))
 MAX_AGE_MIN = max(5, _num("SM_MAX_AGE_MIN", 120))
 UNKNOWN_AFTER_MIN = max(5, _num("SM_UNKNOWN_AFTER_MIN", 30))
+
+
+def _hhmm(s):
+    try:
+        h, m = (s or "").strip().split(":")
+        return int(h), int(m)
+    except ValueError:
+        return None
+
+
+DAILY_AT = _hhmm(os.getenv("SM_DAILY_UTC") or "17:05")      # 24-hour result post (UTC); SM_DAILY_UTC=off disables
 TF_LABEL = {"1min": "1 Minute", "5min": "5 Minutes"}
 _READY = False
 _KNOWN = set()
@@ -76,7 +90,7 @@ async def _upsert(pool, sig):
         int(sig.get("exp") or 2), int(sig.get("born") or time.time()))
 
 
-async def record_result(app, sig, res):
+async def record_result(app, sig, res, candles=None, z=None):
     """res: W (win) / L (loss) / D (closed at entry price) / X (market data never arrived)."""
     if not CHANNEL or POOL_FN is None:
         return
@@ -95,6 +109,16 @@ async def record_result(app, sig, res):
         "announced=CASE WHEN result='PENDING' THEN announced ELSE (created < $5) END "
         "WHERE k=$1 AND (result='PENDING' OR (result='UNKNOWN' AND note='no result received'))",
         _key(sig), result, note, now, now - MAX_AGE_MIN * 60)
+    if candles and RENDER and result in ("WIN", "LOSS", "DRAW"):      # chart that ends at the result candle
+        try:
+            idx = next((i for i, c in enumerate(candles) if c is z), None)
+            cs = candles[: idx + 1] if idx is not None else candles
+            title = f"{sig['pair']} {str(sig.get('tf') or '1min').replace('min', 'M')}"
+            _CHARTS[_key(sig)] = await asyncio.to_thread(RENDER, cs, str(sig["dir"]), title, TZ_OFFSET)
+            while len(_CHARTS) > 40:
+                _CHARTS.pop(next(iter(_CHARTS)))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("result chart failed: %s", type(exc).__name__)
 
 
 async def _window(pool):
@@ -242,6 +266,38 @@ def summary_text(rows):
     return "\n".join(lines)
 
 
+def _verdict(w, l):
+    return "Profit ✅" if w > l else ("Loss ❌" if l > w else "Even ➖")
+
+
+def photo_caption(row, w, l):
+    """Chart caption: the pair's 24h tally in the channel style + this signal's own result."""
+    tf = TF_LABEL.get(row["tf"], row["tf"] or "-")
+    when = datetime.fromtimestamp(row["entry_ts"], timezone.utc).strftime("%H:%M UTC")
+    dot = "🟢" if row["direction"] == "CALL" else "🔴"
+    res = {"WIN": "✅ WIN", "LOSS": "❌ LOSS"}.get(row["result"], "🤝 DRAW (stake refunded)")
+    return "\n".join([f"📅 {row['pair']} {_verdict(w, l)}", "", f"Win: {w}  |  Loss: {l}", "",
+                      f"🏁 This signal: {res}  ·  {dot} {row['direction']}  ·  ⏱ {tf}  ·  🕐 {when}"])
+
+
+def daily_text(rows):
+    """rows: (pair, result, n). Same layout as the bot's /result 24 command."""
+    per = {}
+    for pair, result, n in rows:
+        per.setdefault(pair, {"WIN": 0, "LOSS": 0, "DRAW": 0})[result] = n
+    w = sum(v["WIN"] for v in per.values())
+    l = sum(v["LOSS"] for v in per.values())
+    d = sum(v["DRAW"] for v in per.values())
+    lines = [f"📅 LAST 24 HOURS {_verdict(w, l)}", "", f"Win: {w}  |  Loss: {l}", ""]
+    for pair, v in sorted(per.items(), key=lambda kv: -(kv[1]["WIN"] + kv[1]["LOSS"])):
+        if v["WIN"] + v["LOSS"]:
+            lines.append(f"{pair} {_verdict(v['WIN'], v['LOSS'])}  Win: {v['WIN']} | Loss: {v['LOSS']}")
+    if d:
+        lines += ["", f"🤝 Draws (refunded): {d}"]
+    lines += ["", "(estimated from market candles; your broker's price can differ slightly)"]
+    return "\n".join(lines)
+
+
 # ----------------------------------------------------------------------------- telegram
 async def check_channel(app):
     try:
@@ -264,6 +320,19 @@ async def _post(app, text):
         await asyncio.sleep(min(ra + 1, 60))
     except TelegramError as exc:
         log.warning("channel post failed: %s", type(exc).__name__)
+    return False
+
+
+async def _post_photo(app, png, caption):
+    try:
+        await app.bot.send_photo(CHANNEL, png, caption=html.escape(caption), parse_mode="HTML")
+        return True
+    except RetryAfter as exc:
+        ra = exc.retry_after
+        ra = ra.total_seconds() if hasattr(ra, "total_seconds") else float(ra)
+        await asyncio.sleep(min(ra + 1, 60))
+    except TelegramError as exc:
+        log.warning("channel photo failed: %s", type(exc).__name__)
     return False
 
 
@@ -336,7 +405,18 @@ async def _announce(app, pool):
         if not got:
             continue                                                            # already claimed: no duplicate
         win = await _window(pool)
-        ok = await _post(app, result_text(win, dict(r)))
+        row = dict(r)
+        png = _CHARTS.get(row["k"])
+        if png:                                                                 # chart + result (channel style)
+            since = int(time.time()) - 86400
+            t = {x["result"]: x["n"] for x in await pool.fetch(
+                "SELECT result, count(*) AS n FROM sm_signals WHERE pair=$1 AND entry_ts >= $2 "
+                "AND result IN ('WIN', 'LOSS') GROUP BY result", row["pair"], since)}
+            ok = await _post_photo(app, png, photo_caption(row, t.get("WIN", 0), t.get("LOSS", 0)))
+            if ok:
+                _CHARTS.pop(row["k"], None)
+        else:                                                                   # no chart (e.g. after a restart): text
+            ok = await _post(app, result_text(win, row))
         if not ok:
             await pool.execute("UPDATE sm_signals SET announced=FALSE, tries=tries+1 WHERE k=$1", r["k"])
             return                                                              # retry on the next cycle
@@ -366,6 +446,26 @@ async def _summary(app, pool):
         await pool.execute("DELETE FROM sm_posted WHERE k=$1", key)             # try again next cycle
 
 
+async def _daily(app, pool):
+    if not DAILY_AT:
+        return
+    n = datetime.now(timezone.utc)
+    if (n.hour, n.minute) < DAILY_AT:
+        return
+    key = f"daily:{n.date().isoformat()}"
+    if await pool.fetchval("SELECT 1 FROM sm_posted WHERE k=$1", key):
+        return
+    rows = await pool.fetch(
+        "SELECT pair, result, count(*) AS n FROM sm_signals WHERE entry_ts >= $1 "
+        "AND result IN ('WIN', 'LOSS', 'DRAW') GROUP BY pair, result", int(time.time()) - 86400)
+    if not rows:
+        return
+    if not await pool.fetchrow("INSERT INTO sm_posted (k, ts) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING k", key, int(time.time())):
+        return
+    if not await _post(app, daily_text([(r["pair"], r["result"], r["n"]) for r in rows])):
+        await pool.execute("DELETE FROM sm_posted WHERE k=$1", key)
+
+
 async def _cycle(app, pending, st):
     pool = POOL_FN(app) if POOL_FN else None
     if pool is None:
@@ -385,6 +485,7 @@ async def _cycle(app, pending, st):
         return
     await _announce(app, pool)
     await _summary(app, pool)
+    await _daily(app, pool)
 
 
 async def monitor_loop(app, pending):
