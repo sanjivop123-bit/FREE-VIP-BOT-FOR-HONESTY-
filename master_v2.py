@@ -1428,6 +1428,9 @@ QUOTEX_LIVE = ("EUR/USD GBP/USD USD/JPY USD/CHF USD/CAD AUD/USD EUR/JPY EUR/CHF 
                "GBP/CAD GBP/AUD AUD/CAD AUD/JPY AUD/CHF CAD/JPY CHF/JPY").split()
 
 
+BLOCKED_HOURS_UTC = {10}
+
+
 def _signal_window_ok(n=None):
     """Real-market pairs only: Mon-Fri inside SIGNAL_HOURS_UTC (default 7-17 = London + New York hours).
     Weekend and the thin-liquidity hours after the weekly open give no signal. SIGNAL_HOURS_UTC=off disables the hours filter."""
@@ -1438,6 +1441,8 @@ def _signal_window_ok(n=None):
     spec = (os.getenv("SIGNAL_HOURS_UTC") or "7-17").strip().lower()
     if spec in ("off", "all", "0-24"):
         return True
+    if int(h) in BLOCKED_HOURS_UTC:                    # 10:00-10:59 UTC lost 26 of 36 signals (28% win) in the Nov 29-Dec 1 history
+        return False
     try:
         a, b = (float(x) for x in spec.split("-"))
     except ValueError:
@@ -1446,7 +1451,13 @@ def _signal_window_ok(n=None):
 
 
 def gated_evaluate(candles):
-    return strong_evaluate(candles) if _signal_window_ok() else None
+    if not _signal_window_ok():
+        return None
+    res = strong_evaluate(candles)
+    # PUT signals won 47% vs CALL 63% in the Nov 29-Dec 1 history: only let the strongest PUTs (score -5) through
+    if res and res.get("direction") == "PUT" and abs(res.get("score") or 0) < 5:
+        return None
+    return res
 
 
 run.evaluate, run.td_candles, run.safe_check, run.set_engine = gated_evaluate, td_candles, safe_check, set_engine
