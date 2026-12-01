@@ -1423,6 +1423,7 @@ async def rotate_loop(app):
 
 
 # Pairs that are LIVE (not OTC-only) on Quotex on weekdays (checked on a Quotex screen recording)
+MY_PAIRS = ["CAD/JPY", "EUR/JPY", "AUD/JPY", "USD/JPY", "AUD/USD"]      # the only pairs the owner wants scanned
 QUOTEX_LIVE = ("EUR/USD GBP/USD USD/JPY USD/CHF USD/CAD AUD/USD EUR/JPY EUR/CHF EUR/CAD EUR/AUD GBP/JPY GBP/CHF "
                "GBP/CAD GBP/AUD AUD/CAD AUD/JPY AUD/CHF CAD/JPY CHF/JPY").split()
 
@@ -1846,12 +1847,8 @@ async def master_boot(app):
     if CFG.get("score_v") != 1:                    # one time: the old saved score (70) gave too few signals
         CFG["min_score"], CFG["score_v"] = 55, 1
         await cfg_save(app)
-    if CFG.get("pairs_v") != 6:                    # one time: Twelve Data is on again -> the 28 core forex pairs
-        CFG["vals"]["pairs"], CFG["pairs_v"] = list(ALL_PAIRS), 6
-        SETTINGS["pairs"][3](CFG["vals"]["pairs"])
-        await cfg_save(app)
-    if CFG.get("pairs_v") != 7:                    # one time: only pairs that are live (not OTC-only) on Quotex on weekdays
-        CFG["vals"]["pairs"], CFG["pairs_v"] = list(QUOTEX_LIVE), 7
+    if int(CFG.get("pairs_v") or 0) < 8:            # one time: the five pairs chosen by the owner (later /admin edits are kept)
+        CFG["vals"]["pairs"], CFG["pairs_v"] = list(MY_PAIRS), 8
         SETTINGS["pairs"][3](CFG["vals"]["pairs"])
         await cfg_save(app)
     if CFG.get("acc_v") != 1:                      # one time: accuracy first -> strong volume + 5 min cooldown per pair
