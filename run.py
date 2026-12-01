@@ -230,6 +230,7 @@ KEEPALIVE = _flag("KEEPALIVE", False)                       # ping own /health e
 UTC_OFFSET_MIN = _int("SIGNAL_UTC_OFFSET_MIN", 330)
 TZ_LABEL = os.environ.get("SIGNAL_TZ_LABEL", "IST").strip() or "IST"
 ANALYSIS_LABEL = "Analysis"  # text before the analysis sentence in the signal
+WORKERS = 1                          # parallel scan workers; master_v2 raises it to the number of API keys
 RETRY_WAIT = 4               # seconds before the one retry when the provider is a few seconds late
 
 
@@ -955,7 +956,8 @@ async def signal_engine(app):
     await load_cooldowns(app)
     saved = await load_engine_state(app)
     d["auto_on"] = AUTOSTART if saved is None else saved
-    loops = [("scheduler", scheduler_loop), ("worker", worker_loop), ("sender", sender_loop)]
+    loops = ([("scheduler", scheduler_loop)] + [(f"worker{i}", worker_loop) for i in range(1, max(1, WORKERS) + 1)]
+             + [("sender", sender_loop)])
     if KEEPALIVE:
         loops.append(("keepalive", keepalive_loop))
     d["engine_tasks"] = [asyncio.get_running_loop().create_task(_forever(n, f, app)) for n, f in loops]
