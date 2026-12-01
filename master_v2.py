@@ -1423,7 +1423,7 @@ async def rotate_loop(app):
 
 
 # Pairs that are LIVE (not OTC-only) on Quotex on weekdays (checked on a Quotex screen recording)
-MY_PAIRS = ["CAD/JPY", "AUD/JPY", "USD/JPY", "AUD/USD"]      # the only pairs the owner wants scanned
+MY_PAIRS = ["CAD/JPY", "USD/JPY", "GBP/CAD", "EUR/CAD", "USD/CAD", "GBP/USD", "AUD/USD"]      # data-picked 2026-12-01: best win-rate pairs (removed AUD/JPY, EUR/JPY, GBP/CHF, USD/CHF, etc.)
 QUOTEX_LIVE = ("EUR/USD GBP/USD USD/JPY USD/CHF USD/CAD AUD/USD EUR/JPY EUR/CHF EUR/CAD EUR/AUD GBP/JPY GBP/CHF "
                "GBP/CAD GBP/AUD AUD/CAD AUD/JPY AUD/CHF CAD/JPY CHF/JPY").split()
 
@@ -1847,8 +1847,8 @@ async def master_boot(app):
     if CFG.get("score_v") != 1:                    # one time: the old saved score (70) gave too few signals
         CFG["min_score"], CFG["score_v"] = 55, 1
         await cfg_save(app)
-    if int(CFG.get("pairs_v") or 0) < 9:            # one time: the five pairs chosen by the owner (later /admin edits are kept)
-        CFG["vals"]["pairs"], CFG["pairs_v"] = list(MY_PAIRS), 9
+    if int(CFG.get("pairs_v") or 0) < 10:           # one time: pairs picked from win/loss history (later /admin edits are kept)
+        CFG["vals"]["pairs"], CFG["pairs_v"] = list(MY_PAIRS), 10
         SETTINGS["pairs"][3](CFG["vals"]["pairs"])
         await cfg_save(app)
     if CFG.get("acc_v") != 1:                      # one time: accuracy first -> strong volume + 5 min cooldown per pair
