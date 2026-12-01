@@ -1332,6 +1332,7 @@ POOL = KeyPool(_td_keys())
 if POOL.keys:
     run.TD_RPM, run.TD_DAILY_LIMIT = run.TD_RPM * len(POOL.keys), run.TD_DAILY_LIMIT * len(POOL.keys)
     run.LIMITER = POOL
+    run.WORKERS = min(3, len(POOL.keys))             # one scan worker per key: the sequential worker was the bottleneck
     run.log.info("Twelve Data keys in use: %d", len(POOL.keys))
 
 
