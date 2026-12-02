@@ -1451,13 +1451,7 @@ def _signal_window_ok(n=None):
 
 
 def gated_evaluate(candles):
-    if not _signal_window_ok():
-        return None
-    res = strong_evaluate(candles)
-    # PUT signals won 47% vs CALL 63% in the Nov 29-Dec 1 history: only let the strongest PUTs (score -5) through
-    if res and res.get("direction") == "PUT" and abs(res.get("score") or 0) < 5:
-        return None
-    return res
+    return strong_evaluate(candles) if _signal_window_ok() else None
 
 
 run.evaluate, run.td_candles, run.safe_check, run.set_engine = gated_evaluate, td_candles, safe_check, set_engine
