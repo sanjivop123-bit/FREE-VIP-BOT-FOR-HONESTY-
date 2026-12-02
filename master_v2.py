@@ -1186,6 +1186,54 @@ def _clamp(x, lo=-1.0, hi=1.0):
     return max(lo, min(hi, x))
 
 
+def _swings(c, look=70, w=2):
+    """Swing highs / lows (index, price) of the last `look` candles, excluding the 2 newest (not confirmed yet)."""
+    seg, hi, lo = c[-look:-2], [], []
+    for i in range(w, len(seg) - w):
+        win = seg[i - w:i + w + 1]
+        if seg[i]["h"] >= max(x["h"] for x in win):
+            hi.append(seg[i]["h"])
+        if seg[i]["l"] <= min(x["l"] for x in win):
+            lo.append(seg[i]["l"])
+    return hi, lo
+
+
+def _structure(c):
+    """Market structure: +1 higher highs + higher lows, -1 lower highs + lower lows, 0 mixed / unclear."""
+    hi, lo = _swings(c)
+    if len(hi) < 2 or len(lo) < 2:
+        return 0
+    up, dn = hi[-1] > hi[-2] and lo[-1] > lo[-2], hi[-1] < hi[-2] and lo[-1] < lo[-2]
+    return 1 if up else -1 if dn else 0
+
+
+def _false_break(c, side, atr):
+    """True when the newest candle pushed through a recent swing level against `side` and was rejected (wick back inside)
+    - the move that looks like a breakout but usually reverses."""
+    hi, lo = _swings(c, 50)
+    b = c[-1]
+    body_top, body_bot = max(b["o"], b["c"]), min(b["o"], b["c"])
+    if side == 1 and hi:                       # CALL candidate: spike above a swing high that closed back below it
+        lvl = min(hi, key=lambda x: abs(x - b["h"]))
+        if b["h"] > lvl and body_top < lvl and (b["h"] - body_top) >= 0.5 * atr:
+            return True
+    if side == -1 and lo:                      # PUT candidate: spike below a swing low that closed back above it
+        lvl = min(lo, key=lambda x: abs(x - b["l"]))
+        if b["l"] < lvl and body_bot > lvl and (body_bot - b["l"]) >= 0.5 * atr:
+            return True
+    return False
+
+
+def _late_entry(c, side, atr, e9):
+    """True when the move is already stretched (chasing): far from EMA 9, or 3 same-colour candles that ran > 2.5 ATR."""
+    price = c[-1]["c"]
+    if abs(price - e9) > 1.8 * atr:
+        return True
+    l3 = c[-3:]
+    same = all((x["c"] > x["o"]) == (side == 1) for x in l3)
+    return same and abs(l3[-1]["c"] - l3[0]["o"]) > 2.5 * atr
+
+
 STRENGTH = {}                                   # pair -> (analysis strength 0-100, time): who is closest to a signal
 _CUR = contextvars.ContextVar("cur_pair", default=None)
 _APP = None
@@ -1251,6 +1299,10 @@ def strong_evaluate(candles):
         or (side == 1 and rdist is not None and rdist < 0.5 * atr)
         or (side == -1 and sdist is not None and sdist < 0.5 * atr)
         or (body_last > 1.5 * atr and (last["c"] > last["o"]) != (side == 1)))
+    # extra strict gates (only ever REMOVE signals, never add): structure, false breakout, late entry
+    structure = _structure(candles)
+    blocked = blocked or (structure * side < 0 and strength < 80) \
+        or _false_break(candles, side, atr) or _late_entry(candles, side, atr, e9)
     ok = (not blocked) and strength >= ms
     items = []
     if votes["ema"][1] * side > 0:
