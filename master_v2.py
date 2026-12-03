@@ -7,7 +7,7 @@ Adds:
   /edit             edit settings from buttons (validated, saved, applied live without restart)
   promotions        one promo message to the channel every N hours (default 5), survives restarts, no duplicates
   /restartengine /scan /assets /signals /stats
-  signal header     "ð· HONESTY AI VIP BOT" -> "â¤ï¸âð¥ HONESTY AI VIP BOT" (editable in /edit)
+  signal header     "🔷 HONESTY AI VIP BOT" -> "❤️‍🔥 HONESTY AI VIP BOT" (editable in /edit)
 Existing commands (/engine /startengine /stopengine /autosignal ...) stay exactly as they are.
 Settings are stored in PostgreSQL (table bot_engine_state, key master_cfg). Without DATABASE_URL they reset on restart.
 """
@@ -43,27 +43,27 @@ bot_main = run.bot_main
 log = run.log
 STARTED = time.time()
 
-DEFAULT_PROMO = """ð¥ <b>WELCOME TO OUR ADVANCED SIGNAL COMMUNITY!</b>
+DEFAULT_PROMO = """🔥 <b>WELCOME TO OUR ADVANCED SIGNAL COMMUNITY!</b>
 
-ð <b>What You Get:</b>
+🚀 <b>What You Get:</b>
 
-ð Multi-Pair Market Analysis
-ð CALL &amp; PUT Trading Signals
-ð¯ Multiple Indicator Confirmations (EMA, RSI, MACD, price action)
-â¡ Signals on every closed 1M / 5M candle
-ð¡ Automatic Signal Updates
+📊 Multi-Pair Market Analysis
+📈 CALL &amp; PUT Trading Signals
+🎯 Multiple Indicator Confirmations (EMA, RSI, MACD, price action)
+⚡ Signals on every closed 1M / 5M candle
+📡 Automatic Signal Updates
 
-ð <b>Join Our Trading Community</b>
+👇 <b>Join Our Trading Community</b>
 
-ð My Referral Link:
+🔗 My Referral Link:
 {referral}
 
-â ï¸ Trade responsibly. No signal is guaranteed."""
+⚠️ Trade responsibly. No signal is guaranteed."""
 
 CFG = {"channel_id": None, "channel_title": "", "auto_forward": True, "last_forward": "never",
        "promo_on": True, "promo_hours": 5.0, "promo_text": DEFAULT_PROMO, "last_promo": 0.0,
        "referral": "https://broker-qx.pro/sign-up/?lid=2432286",
-       "header": "â¤ï¸âð¥ HONESTY TAMIL",
+       "header": "❤️‍🔥 HONESTY TAMIL",
        "disclaimer": "", "strict": True, "min_deposit": 40, "min_score": 55, "volume": 3, "vals": {}}
 
 
@@ -202,9 +202,9 @@ BOOL_PANEL = {"auto_forward": "fwd", "promo_on": "promo"}
 def show(key):
     v = SETTINGS[key][2]()
     if SETTINGS[key][1] == "bool":
-        return "ON â" if v else "OFF â"
+        return "ON ✅" if v else "OFF ❌"
     v = str(v).replace("\n", " ")
-    return v if len(v) <= 28 else v[:28] + "â¦"
+    return v if len(v) <= 28 else v[:28] + "…"
 
 
 def apply_saved():
@@ -229,7 +229,7 @@ async def connect_channel(app, raw):
             raise ValueError("The bot is not an administrator of that channel. Add it as admin first.")
         if getattr(me, "can_post_messages", False) is not True:
             raise ValueError("The bot is admin but has no permission to post messages.")
-        await app.bot.send_message(chat.id, "â Signal bot connected. Signals will be posted here.")
+        await app.bot.send_message(chat.id, "✅ Signal bot connected. Signals will be posted here.")
     except TelegramError as exc:
         raise ValueError(f"Telegram could not access that channel ({type(exc).__name__}). "
                          "Check the ID / @username and that the bot is admin.")
@@ -257,15 +257,15 @@ async def send_promo(app):
                     caption=text if cap_ok else None, parse_mode="HTML" if cap_ok else None)
                 app.bot_data["promo_file_id"] = sent.photo[-1].file_id
                 if cap_ok:
-                    return "â Promotional message sent."   # photo + unchanged text in one post
+                    return "✅ Promotional message sent."   # photo + unchanged text in one post
             except TelegramError as exc:
                 app.bot_data.pop("promo_file_id", None)
                 run.log.warning("promo photo failed: %s", type(exc).__name__)   # still send the text below
         await app.bot.send_message(CFG["channel_id"], text, parse_mode="HTML",
                                    link_preview_options=run.NO_PREVIEW)
-        return "â Promotional message sent."
+        return "✅ Promotional message sent."
     except TelegramError as exc:
-        return f"â Promo failed: {type(exc).__name__}: {str(exc)[:120]}"
+        return f"❌ Promo failed: {type(exc).__name__}: {str(exc)[:120]}"
 
 
 async def promo_loop(app):
@@ -349,10 +349,10 @@ def build_caption(pair, tf, res, entry_ts, aligned=False, test=False):
             f[m.group(1)] = m.group(2).strip()
     if not all(k in f for k in ("Asset", "Entry Time", "Expiry", "Signal")):
         return "<b>" + html.escape(text) + "</b>"     # unknown layout: never lose a signal
-    lines = (["ð§ª TEST SIGNAL (only you can see this)"] if test else []) + [CFG["header"],
-        f"ð Asset: {f['Asset']}", f"ð Entry Time: {f['Entry Time'].replace(' IST', '').strip()}",
-        f"â³ Expiry: {f['Expiry']}", f"ð¯ Signal: {f['Signal']}",
-        f"ð§  AI Analysis: {_short_analysis(f.get('Analysis', ''))}"]
+    lines = (["🧪 TEST SIGNAL (only you can see this)"] if test else []) + [CFG["header"],
+        f"📊 Asset: {f['Asset']}", f"🕐 Entry Time: {f['Entry Time'].replace(' IST', '').strip()}",
+        f"⏳ Expiry: {f['Expiry']}", f"🎯 Signal: {f['Signal']}",
+        f"🧠 AI Analysis: {_short_analysis(f.get('Analysis', ''))}"]
     if not test:
         t0 = entry_ts if isinstance(entry_ts, (int, float)) else entry_ts.timestamp()
         key = (pair, int(t0), res["direction"])
@@ -377,7 +377,7 @@ def ist(ts):
 
 async def stats_text(app):
     st, pool = run._stats(app), run._pool(app)
-    lines = ["ð SIGNAL STATISTICS"]
+    lines = ["📈 SIGNAL STATISTICS"]
     outcome = "Win/loss: needs PostgreSQL to record results."
     if pool is not None:
         try:
@@ -393,7 +393,7 @@ async def stats_text(app):
             w = await pool.fetchval("SELECT count(*) FROM master_results WHERE r='W'")
             lo = await pool.fetchval("SELECT count(*) FROM master_results WHERE r='L'")
             done = w + lo
-            outcome = f"Recorded results (you tapped them): â {w} | â {lo} | unrecorded {max(total - done, 0)}"
+            outcome = f"Recorded results (you tapped them): ✅ {w} | ❌ {lo} | unrecorded {max(total - done, 0)}"
             if done:
                 outcome += f"\nWin rate: {w * 100 / done:.0f}% of {done} recorded"
                 if done < 30:
@@ -412,14 +412,14 @@ async def stats_text(app):
 
 
 async def status_all(app):
-    ch = f"ð¢ {CFG['channel_title']}" if CFG["channel_id"] else "ð´ none"
-    db = "PostgreSQL â" if run._pool(app) is not None else "memory only â ï¸ (settings reset on restart)"
+    ch = f"🟢 {CFG['channel_title']}" if CFG["channel_id"] else "🔴 none"
+    db = "PostgreSQL ✅" if run._pool(app) is not None else "memory only ⚠️ (settings reset on restart)"
     nxt = ""
     if CFG["promo_on"] and CFG["channel_id"]:
         nxt = f"\nNext promo: {ist(datetime.fromtimestamp(CFG['last_promo'] + CFG['promo_hours'] * 3600, timezone.utc))}"
-    return (await run.status_text(app)) + f"\n\nð¡ Channel: {ch} | forward {'ON' if CFG['auto_forward'] else 'OFF'}" \
-        f"\nð¢ Promo: {'ON' if CFG['promo_on'] else 'OFF'} every {CFG['promo_hours']:g} h{nxt}" \
-        f"\nð Storage: {db}\nâ± Uptime: {timedelta(seconds=int(time.time() - STARTED))}"
+    return (await run.status_text(app)) + f"\n\n📡 Channel: {ch} | forward {'ON' if CFG['auto_forward'] else 'OFF'}" \
+        f"\n📢 Promo: {'ON' if CFG['promo_on'] else 'OFF'} every {CFG['promo_hours']:g} h{nxt}" \
+        f"\n🗄 Storage: {db}\n⏱ Uptime: {timedelta(seconds=int(time.time() - STARTED))}"
 
 
 # ----------------------------- panels -----------------------------
@@ -427,12 +427,12 @@ def kb(rows):
     return KB([[B(t, callback_data=c) for t, c in r] for r in rows])
 
 
-BACK = [("â¬ï¸ Back", "m:home")]
-MENU = [("ð¡ Forward Channel", "fwd"), ("âï¸ Signal Engine", "eng"), ("ð§  Analysis Settings", "ai"),
-        ("ð Asset Management", "assets"), ("âï¸ Edit Bot Settings", "edit"), ("ð¢ Channel Promotion", "promo"),
-        ("â±ï¸ Auto Message Settings", "promo"), ("ð Signal Statistics", "stats"), ("ð¥ User Management", "users"),
-        ("ð Restart Engine", "restart"), ("ð¢ Start Engine", "start"), ("ð´ Stop Engine", "stop"),
-        ("ð Win/Loss Result", "result"), ("ð System Status", "status")]
+BACK = [("⬅️ Back", "m:home")]
+MENU = [("📡 Forward Channel", "fwd"), ("⚙️ Signal Engine", "eng"), ("🧠 Analysis Settings", "ai"),
+        ("📊 Asset Management", "assets"), ("✏️ Edit Bot Settings", "edit"), ("📢 Channel Promotion", "promo"),
+        ("⏱️ Auto Message Settings", "promo"), ("📈 Signal Statistics", "stats"), ("👥 User Management", "users"),
+        ("🔄 Restart Engine", "restart"), ("🟢 Start Engine", "start"), ("🔴 Stop Engine", "stop"),
+        ("📊 Win/Loss Result", "result"), ("📋 System Status", "status")]
 
 
 def edit_rows(keys):
@@ -441,36 +441,36 @@ def edit_rows(keys):
 
 async def render(app, key):
     if key == "home":
-        return "ð  ADMIN DASHBOARD\nChoose an option:", kb([[(l, "m:" + k) for l, k in MENU[i:i + 2]]
+        return "🛠 ADMIN DASHBOARD\nChoose an option:", kb([[(l, "m:" + k) for l, k in MENU[i:i + 2]]
                                                           for i in range(0, len(MENU), 2)])
     if key == "fwd":
-        st = f"ð¢ Connected: {CFG['channel_title']} ({CFG['channel_id']})" if CFG["channel_id"] else "ð´ Disconnected"
-        return (f"ð¡ FORWARD CHANNEL\n{st}\nAuto-forward: {'ON' if CFG['auto_forward'] else 'OFF'}\n"
+        st = f"🟢 Connected: {CFG['channel_title']} ({CFG['channel_id']})" if CFG["channel_id"] else "🔴 Disconnected"
+        return (f"📡 FORWARD CHANNEL\n{st}\nAuto-forward: {'ON' if CFG['auto_forward'] else 'OFF'}\n"
                 f"Last forward: {CFG['last_forward']}"), kb([
-            [("ð Set / replace channel", "f:set"), ("ð§ª Send test", "f:test")],
+            [("🔗 Set / replace channel", "f:set"), ("🧪 Send test", "f:test")],
             [(f"Auto-forward: {show('auto_forward')}", "t:auto_forward")],
-            [("ð Disconnect", "f:off")], BACK])
+            [("🔌 Disconnect", "f:off")], BACK])
     if key == "eng":
         rows = [[(b.text, b.callback_data) for b in r] for r in run.ENGINE_KB.inline_keyboard]
         return await status_all(app), kb(rows + [BACK])
     if key == "ai":
-        return ("ð§  ANALYSIS SETTINGS\n2-minute signals only. Checked on every closed candle: EMA 9/21/50, RSI, MACD, "
+        return ("🧠 ANALYSIS SETTINGS\n2-minute signals only. Checked on every closed candle: EMA 9/21/50, RSI, MACD, "
                 "Stochastic, ADX/DI, Supertrend, Bollinger, support/resistance, candle patterns, 5M trend.\n"
                 "A signal is sent only when the weighted score reaches the minimum and the 5M trend agrees."), \
             kb(edit_rows(["volume"]) + [BACK])
     if key == "assets":
-        return (f"ð ASSETS\nRegular pairs ({len(run.PAIRS)}): {', '.join(run.PAIRS)}\nOTC: {', '.join(otc_label(x) for x in OTC['symbols']) or OTC['status']}\n"
+        return (f"📊 ASSETS\nRegular pairs ({len(run.PAIRS)}): {', '.join(run.PAIRS)}\nOTC: {', '.join(otc_label(x) for x in OTC['symbols']) or OTC['status']}\n"
                 "Signals: 2 minutes (1M candles)\nRegular pairs: Twelve Data. OTC pairs: OTCharts (needs a paid plan)."), kb(edit_rows(["pairs"]) + [BACK])
     if key == "edit":
-        return "âï¸ EDIT BOT SETTINGS\nTap a setting to change it. Changes apply immediately.", \
+        return "✏️ EDIT BOT SETTINGS\nTap a setting to change it. Changes apply immediately.", \
             kb(edit_rows(list(SETTINGS)) + [BACK])
     if key == "promo":
-        return ("ð¢ CHANNEL PROMOTION\n" f"Status: {'ON' if CFG['promo_on'] else 'OFF'} | every {CFG['promo_hours']:g} h\n"
+        return ("📢 CHANNEL PROMOTION\n" f"Status: {'ON' if CFG['promo_on'] else 'OFF'} | every {CFG['promo_hours']:g} h\n"
                 f"Channel: {CFG['channel_title'] or 'not connected'}\nReferral: {CFG['referral']}"), kb([
             [(f"Promo: {show('promo_on')}", "t:promo_on")],
             [(f"Interval: {show('promo_hours')} h", "e:promo_hours")],
-            [("âï¸ Edit message", "e:promo_text"), ("ð Edit referral", "e:referral")],
-            [("ð¤ Send now", "p:now")], BACK])
+            [("✏️ Edit message", "e:promo_text"), ("🔗 Edit referral", "e:referral")],
+            [("📤 Send now", "p:now")], BACK])
     if key == "result":
         return await results_text(app, app.bot_data.get("rs_hours", 24)), result_kb()
     if key == "stats":
@@ -478,7 +478,7 @@ async def render(app, key):
     if key == "users":
         approved = set(await app.bot_data["store"].list_approved_ids())
         off = await run.optouts(app)
-        return (f"ð¥ USERS\nApproved: {len(approved)}\nSignals stopped by user: {len(approved & off)}\n"
+        return (f"👥 USERS\nApproved: {len(approved)}\nSignals stopped by user: {len(approved & off)}\n"
                 f"Receiving signals: {len(approved - off)}"), kb([BACK])
     return await status_all(app), kb([BACK])      # "status"
 
@@ -526,7 +526,7 @@ async def on_edit(update, context):
     context.user_data["await"] = key
     await q.answer()
     label, getter = SETTINGS[key][0], SETTINGS[key][2]
-    await q.message.reply_text(f"âï¸ {label}\nCurrent value:\n{getter()}\n\nSend the new value now (or /cancel).",
+    await q.message.reply_text(f"✏️ {label}\nCurrent value:\n{getter()}\n\nSend the new value now (or /cancel).",
                                link_preview_options=run.NO_PREVIEW)
 
 
@@ -554,7 +554,7 @@ async def on_fwd(update, context):
     if act == "set":
         context.user_data["await"] = "channel"
         await q.answer()
-        await q.message.reply_text("ð CONNECT CHANNEL\n1) Add this bot to your channel as ADMIN with 'Post messages' permission.\n"
+        await q.message.reply_text("🔗 CONNECT CHANNEL\n1) Add this bot to your channel as ADMIN with 'Post messages' permission.\n"
                                    "2) Send the channel @username or numeric ID (like -1001234567890).\n/cancel to stop.")
         return
     if act == "off":
@@ -566,8 +566,8 @@ async def on_fwd(update, context):
             await q.answer("No channel connected.", show_alert=True)
             return
         try:
-            await app.bot.send_message(CFG["channel_id"], "ð§ª Test message from the signal bot.")
-            await q.answer("Test sent â", show_alert=True)
+            await app.bot.send_message(CFG["channel_id"], "🧪 Test message from the signal bot.")
+            await q.answer("Test sent ✅", show_alert=True)
         except TelegramError as exc:
             await q.answer(f"Failed: {type(exc).__name__}", show_alert=True)
     text, markup = await render(app, "fwd")
@@ -591,16 +591,16 @@ async def on_text(update, context):
     try:
         if key == "channel":
             name = await connect_channel(app, text)
-            reply = f"â Channel connected: {name}\nTest message sent. Every confirmed signal will now be posted there."
+            reply = f"✅ Channel connected: {name}\nTest message sent. Every confirmed signal will now be posted there."
         else:
             label, _k, _g, setter, validator = SETTINGS[key]
             val = validator(text)
             setter(val)
             CFG["vals"][key] = val
             await cfg_save(app)
-            reply = f"â Updated: {label}\nNew value: {SETTINGS[key][2]()}"
+            reply = f"✅ Updated: {label}\nNew value: {SETTINGS[key][2]()}"
     except ValueError as exc:
-        await update.effective_message.reply_text(f"â {exc}\nTry again or /cancel.")
+        await update.effective_message.reply_text(f"❌ {exc}\nTry again or /cancel.")
         raise ApplicationHandlerStop
     context.user_data.pop("await", None)
     await update.effective_message.reply_text(reply, link_preview_options=run.NO_PREVIEW)
@@ -669,11 +669,11 @@ async def signals_view(app):
         ep = int(r["created_at"].timestamp())
         key = f"{ep}|{r['pair']}|{r['tf']}"
         label = f"{r['pair']} {run.TF_LABEL[r['tf']]} {r['direction']}"
-        lines.append(f"{ {'W': 'â', 'L': 'â'}.get(res.get(key), 'â³') } {ist(r['created_at'])} | {label} {r['score']:+d}")
+        lines.append(f"{ {'W': '✅', 'L': '❌'}.get(res.get(key), '⏳') } {ist(r['created_at'])} | {label} {r['score']:+d}")
         if key not in res:
-            buttons.append([(f"â {label}", f"r:W:{ep}:{r['pair']}:{r['tf']}"), ("â Loss", f"r:L:{ep}:{r['pair']}:{r['tf']}")])
-    text = ("ð RECENT SIGNALS (IST)\n" + "\n".join(lines or ["none yet"]) +
-            "\n\nâ³ = result not recorded. After the trade expires, check your Quotex result and tap â (win) or â Loss.")
+            buttons.append([(f"✅ {label}", f"r:W:{ep}:{r['pair']}:{r['tf']}"), ("❌ Loss", f"r:L:{ep}:{r['pair']}:{r['tf']}")])
+    text = ("🕘 RECENT SIGNALS (IST)\n" + "\n".join(lines or ["none yet"]) +
+            "\n\n⏳ = result not recorded. After the trade expires, check your Quotex result and tap ✅ (win) or ❌ Loss.")
     return text, (kb(buttons) if buttons else None)
 
 
@@ -697,7 +697,7 @@ async def on_result(update, context):
     except Exception as exc:  # noqa: BLE001
         await q.answer(f"Could not save ({type(exc).__name__})", show_alert=True)
         return
-    await q.answer("Saved â")
+    await q.answer("Saved ✅")
     text, markup = await signals_view(app)
     await edit_msg(q, text, markup)
 
@@ -731,9 +731,9 @@ async def cmd_deltrader(update, context):
         return
     ev, sub = await _del_counts(pool, ids)
     await msg.reply_text(
-        f"ð Delete Trader ID: {', '.join(ids)}\nPostback events: {ev}\nSubmissions/approvals: {sub}\n"
+        f"🗑 Delete Trader ID: {', '.join(ids)}\nPostback events: {ev}\nSubmissions/approvals: {sub}\n"
         "This cannot be undone.",
-        reply_markup=kb([[("â Yes, delete", f"d:y:{context.args[0].strip()[:32]}"), ("â Cancel", "d:n:x")]]))
+        reply_markup=kb([[("✅ Yes, delete", f"d:y:{context.args[0].strip()[:32]}"), ("❌ Cancel", "d:n:x")]]))
 
 
 async def on_del(update, context):
@@ -756,8 +756,8 @@ async def on_del(update, context):
     except Exception as exc:  # noqa: BLE001
         await q.answer(f"Failed: {type(exc).__name__}", show_alert=True)
         return
-    await q.answer("Deleted â")
-    await edit_msg(q, f"â Deleted Trader ID: {', '.join(ids)}\nEvents removed: {r1.split()[-1]}\n"
+    await q.answer("Deleted ✅")
+    await edit_msg(q, f"✅ Deleted Trader ID: {', '.join(ids)}\nEvents removed: {r1.split()[-1]}\n"
                       f"Submissions removed: {r2.split()[-1]}", None)
 
 
@@ -799,7 +799,7 @@ async def strict_auto_approve(store, settings, trader_id):
     return await store.decide(trader_id, "approved", 0)          # decided_by 0 = automatic
 
 
-CONNECTED = "â Successfully your Trader ID is connected"
+CONNECTED = "✅ Successfully your Trader ID is connected"
 
 
 def _usd(x):
@@ -811,7 +811,7 @@ def _usd_min(x):
 
 
 def menu_kb():
-    return KB([[B("ð Stop Signals", callback_data="sig:stop")]])        # members never get a Start button
+    return KB([[B("🔕 Stop Signals", callback_data="sig:stop")]])        # members never get a Start button
 
 
 async def send_connected(app, uid):
@@ -836,16 +836,16 @@ async def strict_submit(update, context, raw):
     context.user_data[bot_main.AWAITING] = True                   # after a failed try the next message is a new try
     summ = await real_summary(store, tid) if s.trader_id_re.match(tid) else None
     if summ is None:
-        await msg.reply_text("â NOT FOUND")
+        await msg.reply_text("❌ NOT FOUND")
         return
     need, have = min_deposit(s), summ["deposits"]
     if not (summ["deposit_count"] > 0 and have >= need):
-        await msg.reply_text(f"â Trader ID found\nð° Minimum Deposit: {_usd_min(need)}\nð³ Your Deposit: {_usd(have)}\n"
-                             f"â¡ï¸ Deposit minimum {_usd_min(need)}, then send your Trader ID again.")
+        await msg.reply_text(f"✅ Trader ID found\n💰 Minimum Deposit: {_usd_min(need)}\n💳 Your Deposit: {_usd(have)}\n"
+                             f"➡️ Deposit minimum {_usd_min(need)}, then send your Trader ID again.")
         return
     res = await bot_main.submit_trader_id(store, s, user.id, user.username, tid)
     if res.code == "taken":
-        await msg.reply_text("â This Trader ID is already linked to another Telegram account.")
+        await msg.reply_text("❌ This Trader ID is already linked to another Telegram account.")
         return
     if res.code != "submitted":
         return await _orig_submit(update, context, raw)
@@ -878,7 +878,7 @@ async def on_decision_wrap(update, context):
             row = await context.application.bot_data["store"].get_by_trader(q.data.split(":", 1)[1])
             at = row.get("decided_at") if row else None
             if row and row["status"] == "approved" and at and (datetime.now(timezone.utc) - at).total_seconds() < 20:
-                await context.bot.send_message(row["telegram_id"], "ð SIGNALS", reply_markup=menu_kb())
+                await context.bot.send_message(row["telegram_id"], "🔔 SIGNALS", reply_markup=menu_kb())
     except Exception as exc:  # noqa: BLE001
         log.warning("approve menu failed: %s", type(exc).__name__)
     raise ApplicationHandlerStop
@@ -964,7 +964,7 @@ bot_main._submit = strict_submit
 
 
 # ----------------------------- /trader : list + approve / reject / unlink / delete -----------------------------
-TR_PAGE, TR_ICON = 8, {"approved": "â", "pending": "â³", "rejected": "â"}
+TR_PAGE, TR_ICON = 8, {"approved": "✅", "pending": "⏳", "rejected": "⛔"}
 
 
 async def tr_list(app, page):
@@ -973,10 +973,10 @@ async def tr_list(app, page):
         return "No Trader IDs yet.", None
     pages = (len(rows) + TR_PAGE - 1) // TR_PAGE
     page = max(0, min(page, pages - 1))
-    btn = [[(f"{TR_ICON.get(r['status'], 'â¢')} {r['trader_id']}" + (f"  @{r['username']}" if r["username"] else ""),
+    btn = [[(f"{TR_ICON.get(r['status'], '•')} {r['trader_id']}" + (f"  @{r['username']}" if r["username"] else ""),
              f"tr:v:{r['trader_id']}")] for r in rows[page * TR_PAGE:(page + 1) * TR_PAGE]]
-    nav = ([("â¬ï¸ Prev", f"tr:l:{page - 1}")] if page > 0 else []) + ([("â¡ï¸ Next", f"tr:l:{page + 1}")] if page < pages - 1 else [])
-    return (f"ð¤ TRADER IDs ({len(rows)}) - page {page + 1}/{pages}\nâ approved  â³ pending  â rejected\nTap one to manage it.",
+    nav = ([("⬅️ Prev", f"tr:l:{page - 1}")] if page > 0 else []) + ([("➡️ Next", f"tr:l:{page + 1}")] if page < pages - 1 else [])
+    return (f"👤 TRADER IDs ({len(rows)}) - page {page + 1}/{pages}\n✅ approved  ⏳ pending  ⛔ rejected\nTap one to manage it.",
             kb(btn + ([nav] if nav else [])))
 
 
@@ -987,10 +987,10 @@ async def tr_detail(app, tid):
            + (f"\nUsername: @{row['username']}" if row["username"] else "")) if row else "Telegram request: none"
     rows = []
     if row:
-        a = ([("â Approve", f"tr:a:{tid}")] if row["status"] != "approved" else []) + \
-            ([("â Reject", f"tr:r:{tid}")] if row["status"] != "rejected" else [])
-        rows += ([a] if a else []) + [[("ð Unlink", f"tr:u:{tid}")]]
-    rows += [[("ð Delete", f"tr:d:{tid}")], [("â¬ï¸ Back", "tr:l:0")]]
+        a = ([("✅ Approve", f"tr:a:{tid}")] if row["status"] != "approved" else []) + \
+            ([("⛔ Reject", f"tr:r:{tid}")] if row["status"] != "rejected" else [])
+        rows += ([a] if a else []) + [[("🔓 Unlink", f"tr:u:{tid}")]]
+    rows += [[("🗑 Delete", f"tr:d:{tid}")], [("⬅️ Back", "tr:l:0")]]
     return f"Trader ID {tid}\n{req}\n{bot_main.describe_summary(s, await real_summary(store, tid))}", kb(rows)
 
 
@@ -1036,21 +1036,21 @@ async def on_trader(update, context):
                     if act == "a":
                         await send_connected(app, row["telegram_id"])
                     else:
-                        await app.bot.send_message(row["telegram_id"], f"â NOT FOUND")
+                        await app.bot.send_message(row["telegram_id"], f"❌ NOT FOUND")
                 except Exception:  # noqa: BLE001
                     pass
             text, markup = await tr_detail(app, arg)
         elif act in ("u", "d"):
             what = ("Unlink: removes the link to the Telegram user (they must verify again). Postback data is kept."
                     if act == "u" else "Delete: removes the Telegram link AND all postback events of this ID.")
-            text, markup = f"â ï¸ {what}\nTrader ID: {arg}\nThis cannot be undone.", \
-                kb([[("â Yes", f"tr:{act.upper()}:{arg}"), ("â Cancel", f"tr:v:{arg}")]])
+            text, markup = f"⚠️ {what}\nTrader ID: {arg}\nThis cannot be undone.", \
+                kb([[("✅ Yes", f"tr:{act.upper()}:{arg}"), ("❌ Cancel", f"tr:v:{arg}")]])
         else:                                          # "U" / "D" = confirmed
             n_link = (await pool.execute("DELETE FROM bot_submissions WHERE trader_id=$1", arg)).split()[-1]
             n_ev = (await pool.execute("DELETE FROM bot_events WHERE trader_id=$1", arg)).split()[-1] if act == "D" else None
-            text = (f"ð Deleted {arg}: {n_link} link, {n_ev} postback events." if n_ev is not None
-                    else f"ð Unlinked {arg}: {n_link} link removed.")
-            markup = kb([[("â¬ï¸ Back to list", "tr:l:0")]])
+            text = (f"🗑 Deleted {arg}: {n_link} link, {n_ev} postback events." if n_ev is not None
+                    else f"🔓 Unlinked {arg}: {n_link} link removed.")
+            markup = kb([[("⬅️ Back to list", "tr:l:0")]])
     except Exception as exc:  # noqa: BLE001
         await q.answer(f"Failed: {type(exc).__name__}", show_alert=True)
         return
@@ -1747,8 +1747,8 @@ async def otc_boot(app):
 
 def otc_status_text():
     if OTC["status"] != "ON":
-        return f"\nð° OTC data: {OTC['status']}"
-    return (f"\nð° OTC data (OTCharts): ON | {len(OTC['symbols'])} pairs | stream {OTC['stream']} | "
+        return f"\n🛰 OTC data: {OTC['status']}"
+    return (f"\n🛰 OTC data (OTCharts): ON | {len(OTC['symbols'])} pairs | stream {OTC['stream']} | "
             f"REST today {OTC['req_today']}/{OTC_DAILY_REQ} | quota {OTC['usage']} | errors {OTC['errors']} | last: {OTC['last']}")
 
 
@@ -1818,7 +1818,7 @@ async def settle_pair(pair, candles):
 
 
 def _verdict(w, l):
-    return "Profit â" if w > l else ("Loss â" if l > w else "Even â")
+    return "Profit ✅" if w > l else ("Loss ❌" if l > w else "Even ➖")
 
 
 async def results_text(app, hours=24):
@@ -1832,9 +1832,9 @@ async def results_text(app, hours=24):
     for r in rows:
         per.setdefault(r["pair"], {"W": 0, "L": 0})[r["r"]] = r["c"]
     if not per:
-        return "ð No finished signals yet. Results appear a few minutes after each signal ends."
+        return "📅 No finished signals yet. Results appear a few minutes after each signal ends."
     W, L = sum(v["W"] for v in per.values()), sum(v["L"] for v in per.values())
-    lines = [f"ð LAST {hours:g} HOURS {_verdict(W, L)}", "", f"Win: {W}  |  Loss: {L}", ""]
+    lines = [f"📅 LAST {hours:g} HOURS {_verdict(W, L)}", "", f"Win: {W}  |  Loss: {L}", ""]
     for pair, v in sorted(per.items(), key=lambda kv: -(kv[1]["W"] + kv[1]["L"]))[:12]:
         lines.append(f"{pair} {_verdict(v['W'], v['L'])}  Win: {v['W']} | Loss: {v['L']}")
     lines += ["", "(estimated from market candles; your broker's price can differ slightly)"]
@@ -1842,7 +1842,7 @@ async def results_text(app, hours=24):
 
 
 def result_kb():
-    return kb([[("ð¤ Send to users", "rs:users"), ("ð¤ Send to channel", "rs:chan")], [("ð Refresh", "rs:ref")]])
+    return kb([[("📤 Send to users", "rs:users"), ("📤 Send to channel", "rs:chan")], [("🔄 Refresh", "rs:ref")]])
 
 
 async def result_cmd(update, context):
