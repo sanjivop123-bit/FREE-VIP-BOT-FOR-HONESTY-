@@ -19,6 +19,8 @@ Render environment variables
   cooldown : SIGNAL_COOLDOWN_1M_MIN 5   SIGNAL_COOLDOWN_5M_MIN 15     (per pair + timeframe)
   API      : TD_RPM 8 (requests/minute allowed by your Twelve Data plan)   TD_DAILY_LIMIT 800 (0 = unlimited)
   timing   : SIGNAL_FETCH_OFFSET_SEC 4   SIGNAL_MAX_DELAY_SEC 45   SIGNAL_LEAD_SEC 30
+  filters  : SIGNAL_BLOCK_PAIRS (default GBP/CHF,USD/CHF,EUR/CHF,EUR/JPY = pairs that lost in the 48h result; empty = none)
+             SIGNAL_ADX_MIN 20 (0 = off)   SIGNAL_RSI_GUARD 1   SIGNAL_CANDLE_CONFIRM 1   SIGNAL_SESSION_UTC (e.g. 7-17, empty = always)
   options  : SIGNAL_AUTOSTART 1   SIGNAL_REQUIRE_5M_ALIGN 0   SIGNAL_MAX_PER_ROUND 0 (0 = no cap)   KEEPALIVE 0
   display  : SIGNAL_UTC_OFFSET_MIN 330   SIGNAL_TZ_LABEL IST
   (no longer used: SIGNAL_EVERY_MIN, SIGNAL_INTERVAL, SIGNAL_SCAN_DELAY, SIGNAL_COOLDOWN_MIN - harmless if still set)
@@ -198,6 +200,13 @@ def _flag(name, default):
 TD_KEY = os.environ.get("TWELVE_DATA_API_KEY", "").strip()
 PAIRS = _pairs(os.environ.get("SIGNAL_PAIRS", "EUR/USD,GBP/USD,USD/JPY,AUD/USD,USD/CAD,EUR/GBP")) or ["EUR/USD"]
 
+BLOCK_PAIRS = set(_pairs(os.environ.get("SIGNAL_BLOCK_PAIRS", "GBP/CHF,USD/CHF,EUR/CHF,EUR/JPY")))
+PAIRS = [p for p in PAIRS if p not in BLOCK_PAIRS] or PAIRS   # blocked pairs are never fetched (saves API credits)
+ADX_MIN = max(0, _int("SIGNAL_ADX_MIN", 20))                  # 0 = off: no signal in a sideways / choppy market
+RSI_GUARD = _flag("SIGNAL_RSI_GUARD", True)                   # no CALL when RSI >= 75, no PUT when RSI <= 25
+CANDLE_CONFIRM = _flag("SIGNAL_CANDLE_CONFIRM", True)         # last closed candle must agree with the signal, not a doji
+SESSION_UTC = os.environ.get("SIGNAL_SESSION_UTC", "").strip()  # "7-17" = only 07:00-17:00 UTC; empty = always
+
 TF_SECONDS = {"1min": 60, "5min": 300}
 TF_LABEL = {"1min": "1M", "5min": "5M"}
 _TF_ALIAS = {"1m": "1min", "1min": "1min", "1": "1min", "5m": "5min", "5min": "5min", "5": "5min"}
@@ -277,6 +286,65 @@ def _macd_hist(values):
     return (line[-1] - sig[-1]) if sig else None
 
 
+def _adx(candles, n=14):
+    """Wilder ADX. High = trending market, low = sideways / choppy (Supertrend-style signals fail there)."""
+    if len(candles) < 2 * n + 1:
+        return None
+    tr, pdm, mdm = [], [], []
+    for a, b in zip(candles, candles[1:]):
+        up, dn = b["h"] - a["h"], a["l"] - b["l"]
+        pdm.append(up if up > dn and up > 0 else 0.0)
+        mdm.append(dn if dn > up and dn > 0 else 0.0)
+        tr.append(max(b["h"] - b["l"], abs(b["h"] - a["c"]), abs(b["l"] - a["c"])))
+    atr, p, m = sum(tr[:n]), sum(pdm[:n]), sum(mdm[:n])
+    dxs = []
+    for i in range(n, len(tr) + 1):
+        if i > n:
+            atr = atr - atr / n + tr[i - 1]
+            p = p - p / n + pdm[i - 1]
+            m = m - m / n + mdm[i - 1]
+        if atr == 0:
+            dxs.append(0.0)
+            continue
+        pi, mi = 100 * p / atr, 100 * m / atr
+        dxs.append(100 * abs(pi - mi) / (pi + mi) if pi + mi else 0.0)
+    if len(dxs) < n:
+        return None
+    adx = sum(dxs[:n]) / n
+    for dx in dxs[n:]:
+        adx = (adx * (n - 1) + dx) / n
+    return adx
+
+
+def in_session(now_ts):
+    """True when SIGNAL_SESSION_UTC is empty or the current UTC hour is inside 'start-end' (wraps over midnight)."""
+    m = re.match(r"^(\d{1,2})\s*-\s*(\d{1,2})$", SESSION_UTC)
+    if not m:
+        return True
+    a, b = int(m.group(1)) % 24, int(m.group(2)) % 24
+    h = datetime.fromtimestamp(now_ts, timezone.utc).hour
+    return (a <= h < b) if a < b else (h >= a or h < b)
+
+
+def quality_reject(candles, direction, r, adx):
+    """Extra strength filters. Returns a short reason when the signal should be dropped, else None."""
+    if ADX_MIN and adx is not None and adx < ADX_MIN:
+        return f"ADX {adx:.0f} < {ADX_MIN}, sideways market"
+    if RSI_GUARD and r is not None:
+        if direction == "CALL" and r >= 75:
+            return f"RSI {r:.0f} too high for a CALL"
+        if direction == "PUT" and r <= 25:
+            return f"RSI {r:.0f} too low for a PUT"
+    if CANDLE_CONFIRM:
+        c = candles[-1]
+        rng, body = c["h"] - c["l"], abs(c["c"] - c["o"])
+        if rng > 0 and body / rng < 0.3:
+            return "last candle is a doji / long wick"
+        if (direction == "CALL" and c["c"] < c["o"]) or (direction == "PUT" and c["c"] > c["o"]):
+            return "last candle is against the signal"
+    return None
+
+
 def evaluate(candles):
     """candles: oldest -> newest list of {'o','h','l','c'}. Returns score -5..+5 (+ = CALL) and a short analysis."""
     closes = [c["c"] for c in candles]
@@ -316,9 +384,13 @@ def evaluate(candles):
     elif all(b["h"] < a["h"] and b["l"] < a["l"] for a, b in zip(last, last[1:])):
         add(-1, "recent candles make lower highs and lower lows")
     side = 1 if score >= 0 else -1
+    adx = _adx(candles)
+    reject = quality_reject(candles, "CALL" if side == 1 else "PUT", r, adx)
     parts = pro[side][:4]
+    if adx is not None and ADX_MIN and adx >= ADX_MIN:
+        parts.append(f"ADX {adx:.0f} confirms a trending market")
     head = "Short-term momentum looks bullish: " if side == 1 else "Short-term momentum looks bearish: "
-    return {"score": score, "direction": "CALL" if side == 1 else "PUT", "flat": flat,
+    return {"score": score, "direction": "CALL" if side == 1 else "PUT", "flat": flat, "adx": adx, "reject": reject,
             "analysis": head + ", ".join(parts) + "." if parts else "Indicators are mixed."}
 
 
@@ -756,6 +828,10 @@ async def check(app, pair, tf, expected_open=None, give_up_at=None, force=False)
     note = f"{label}: score {res['score']:+d}{tag}"
     if res["flat"] or abs(res["score"]) < MIN_SCORE_TF[tf]:
         return None, note
+    if not force and res.get("reject"):
+        return None, note + f" (filtered: {res['reject']})"
+    if not force and not in_session(now):
+        return None, note + " (outside SIGNAL_SESSION_UTC)"
     if not force and now - d.setdefault("cool", {}).get((pair, tf), 0) < COOLDOWN_MIN[tf] * 60:
         return None, note + " (cooldown)"
     aligned = False
