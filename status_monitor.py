@@ -22,11 +22,19 @@ from datetime import datetime, timezone
 
 from telegram.error import RetryAfter, TelegramError
 
+try:
+    from telegram import ReplyParameters
+except ImportError:  # noqa: BLE001 - older python-telegram-bot
+    ReplyParameters = None
+
 log = logging.getLogger("status_monitor")
 POOL_FN = None                      # master_v2 sets this to run._pool
 RENDER = None                       # master_v2 sets this to run.render_chart (candlestick PNG)
 TZ_OFFSET = 0                       # minutes, for the chart time labels
 _CHARTS = {}                        # signal key -> chart PNG, waiting to be posted with its result
+REFS = {}                           # signal key -> (chat_id, message_id) of the signal post: its result is posted as a reply UNDER it
+PX = {}                             # signal key -> (entry price, close price) used for the result
+_CH_ID = {}
 
 
 def _num(name, default, cast=int):
@@ -73,6 +81,7 @@ async def _ensure(pool):
         "note TEXT, announced BOOLEAN NOT NULL DEFAULT FALSE, tries INT NOT NULL DEFAULT 0, "
         "created BIGINT NOT NULL, resolved BIGINT)")
     await pool.execute("CREATE TABLE IF NOT EXISTS sm_posted (k TEXT PRIMARY KEY, ts BIGINT NOT NULL)")
+    await pool.execute("CREATE TABLE IF NOT EXISTS sm_refs (k TEXT PRIMARY KEY, chat BIGINT NOT NULL, mid BIGINT NOT NULL, ts BIGINT NOT NULL)")
     await pool.execute("UPDATE sm_signals SET result='DRAW', note='closed at the entry price (refund)' "
                        "WHERE result='UNKNOWN' AND note LIKE 'closed at the entry price%'")
     _READY = True
@@ -90,6 +99,81 @@ async def _upsert(pool, sig):
         int(sig.get("exp") or 2), int(sig.get("born") or time.time()))
 
 
+def _fmt_px(x):
+    try:
+        return f"{float(x):.6g}"
+    except (TypeError, ValueError):
+        return "-"
+
+
+async def save_ref(app, key, chat_id, message_id):
+    """master_v2 calls this right after a signal was posted to the channel, so its result can be attached under it."""
+    REFS[key] = (int(chat_id), int(message_id))
+    while len(REFS) > 500:
+        REFS.pop(next(iter(REFS)))
+    pool = POOL_FN(app) if POOL_FN else None
+    if pool is None:
+        return
+    try:
+        await _ensure(pool)
+        await pool.execute("INSERT INTO sm_refs (k, chat, mid, ts) VALUES ($1, $2, $3, $4) "
+                           "ON CONFLICT (k) DO UPDATE SET chat=EXCLUDED.chat, mid=EXCLUDED.mid",
+                           key, int(chat_id), int(message_id), int(time.time()))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("signal reference not saved: %s", type(exc).__name__)
+
+
+async def _get_ref(pool, key):
+    if key in REFS:
+        return REFS[key]
+    try:
+        r = await pool.fetchrow("SELECT chat, mid FROM sm_refs WHERE k=$1", key)
+    except Exception:  # noqa: BLE001
+        return None
+    return (int(r["chat"]), int(r["mid"])) if r else None
+
+
+async def _channel_id(app):
+    if "id" not in _CH_ID:
+        try:
+            _CH_ID["id"] = (await app.bot.get_chat(CHANNEL)).id
+        except TelegramError:
+            return None
+    return _CH_ID["id"]
+
+
+def reply_text(row):
+    """Short result that is posted as a reply directly under its own signal."""
+    head = {"WIN": "✅ WIN", "LOSS": "❌ LOSS", "DRAW": "🤝 DRAW (stake refunded)"}.get(row["result"], "⚠️ Result unavailable")
+    dot = "🟢" if row["direction"] == "CALL" else "🔴"
+    lines = [head, f"{dot} {row['direction']} · {row['pair']}"]
+    px = PX.get(row["k"])
+    if px:
+        lines.append(f"📈 Entry {_fmt_px(px[0])} → Close {_fmt_px(px[1])}")
+    lines.append("ℹ️ Estimated from market candles")
+    return "\n".join(lines)
+
+
+async def _post_reply(app, ref, row, png):
+    chat, mid = ref
+    kw = {"reply_parameters": ReplyParameters(message_id=mid, allow_sending_without_reply=True)} if ReplyParameters \
+        else {"reply_to_message_id": mid, "allow_sending_without_reply": True}
+    text = html.escape(reply_text(row))
+    try:
+        if png:
+            await app.bot.send_photo(chat, png, caption=text, parse_mode="HTML", **kw)
+        else:
+            await app.bot.send_message(chat, text, parse_mode="HTML", **kw)
+        return True
+    except RetryAfter as exc:
+        ra = exc.retry_after
+        ra = ra.total_seconds() if hasattr(ra, "total_seconds") else float(ra)
+        await asyncio.sleep(min(ra + 1, 60))
+    except TelegramError as exc:
+        log.warning("result reply failed: %s", type(exc).__name__)
+    return False
+
+
 async def record_result(app, sig, res, candles=None, z=None):
     """res: W (win) / L (loss) / D (closed at entry price) / X (market data never arrived)."""
     if not CHANNEL or POOL_FN is None:
@@ -99,6 +183,10 @@ async def record_result(app, sig, res, candles=None, z=None):
         return
     await _ensure(pool)
     await _upsert(pool, sig)
+    if sig.get("entry_px") is not None:
+        PX[_key(sig)] = (sig["entry_px"], sig.get("close_px"))
+        while len(PX) > 300:
+            PX.pop(next(iter(PX)))
     result, note = {"W": ("WIN", None), "L": ("LOSS", None),
                     "D": ("DRAW", "closed at the entry price (refund)"),
                     "X": ("UNKNOWN", "no result received")}[res]
@@ -407,16 +495,26 @@ async def _announce(app, pool):
         win = await _window(pool)
         row = dict(r)
         png = _CHARTS.get(row["k"])
-        if png:                                                                 # chart + result (channel style)
-            since = int(time.time()) - 86400
-            t = {x["result"]: x["n"] for x in await pool.fetch(
-                "SELECT result, count(*) AS n FROM sm_signals WHERE pair=$1 AND entry_ts >= $2 "
-                "AND result IN ('WIN', 'LOSS') GROUP BY result", row["pair"], since)}
-            ok = await _post_photo(app, png, photo_caption(row, t.get("WIN", 0), t.get("LOSS", 0)))
-            if ok:
-                _CHARTS.pop(row["k"], None)
-        else:                                                                   # no chart (e.g. after a restart): text
-            ok = await _post(app, result_text(win, row))
+        ok, replied = False, False
+        ref = await _get_ref(pool, row["k"])
+        if ref:                                                                 # result goes right UNDER its own signal
+            replied = await _post_reply(app, ref, row, png)
+            cid = await _channel_id(app)
+            ok = replied and (cid is None or cid == ref[0])                     # same channel: nothing more to post
+        if not ok:
+            if png:                                                                 # chart + result (channel style)
+                since = int(time.time()) - 86400
+                t = {x["result"]: x["n"] for x in await pool.fetch(
+                    "SELECT result, count(*) AS n FROM sm_signals WHERE pair=$1 AND entry_ts >= $2 "
+                    "AND result IN ('WIN', 'LOSS') GROUP BY result", row["pair"], since)}
+                ok = await _post_photo(app, png, photo_caption(row, t.get("WIN", 0), t.get("LOSS", 0)))
+                if ok:
+                    _CHARTS.pop(row["k"], None)
+            else:                                                                   # no chart (e.g. after a restart): text
+                ok = await _post(app, result_text(win, row))
+        if replied:
+            ok = True
+            _CHARTS.pop(row["k"], None)
         if not ok:
             await pool.execute("UPDATE sm_signals SET announced=FALSE, tries=tries+1 WHERE k=$1", r["k"])
             return                                                              # retry on the next cycle
