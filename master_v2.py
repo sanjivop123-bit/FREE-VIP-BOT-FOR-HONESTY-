@@ -1727,12 +1727,22 @@ class QuotexData:
             except asyncio.TimeoutError:
                 rows = []
         if not fresh(rows):
+            self._stale_n = getattr(self, "_stale_n", 0) + 1
+            if self._stale_n >= 15 and time.time() - getattr(self, "_rc_t", 0) > 600:
+                self._stale_n, self._rc_t = 0, time.time()
+                log.warning("Quotex feed stale 15x in a row - reconnecting")
+                try:
+                    await asyncio.wait_for(self.client.disconnect(), 10)
+                except Exception:  # noqa: BLE001
+                    pass
+                self.client = None
             if rows:
                 try:                                     # finished signals only need older candles: settle them even when the feed is stale
                     await settle_pair(pair, rows)
                 except Exception as exc:  # noqa: BLE001
                     log.warning("result settle failed: %s", type(exc).__name__)
             raise RuntimeError(f"{pair}: Quotex candles are stale")
+        self._stale_n = 0
         return rows
 
 
