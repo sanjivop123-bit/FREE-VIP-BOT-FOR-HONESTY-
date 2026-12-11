@@ -1563,7 +1563,8 @@ def _qx_prepare():
         log.warning("api_quotex not found - installing into %s (1-3 minutes)", target)
         env = dict(os.environ, TMPDIR=tmp)
         cmd = [sys.executable, "-m", "pip", "install", "--quiet", "--no-cache-dir", "--target", target, "websockets>=12.0,<14", "loguru",
-               "pydantic>=2.0", "setuptools<81", "cloudscraper", "beautifulsoup4", "git+https://github.com/A11ksa/API-Quotex.git"]
+               "pydantic>=2.0", "setuptools<81", "cloudscraper", "beautifulsoup4", "pandas>=2.0", "numpy>=1.26", "requests",
+               "git+https://github.com/A11ksa/API-Quotex.git"]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=1200, env=env)
         import site
         site.addsitedir(target)
