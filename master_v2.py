@@ -1540,11 +1540,60 @@ QX_DEMO = os.environ.get("QX_DEMO", "1") != "0"
 USE_QX = bool(QX_SSID) and (not POOL.keys or os.environ.get("DATA_SOURCE", "").strip().lower() == "quotex")
 
 
+_QX_LIB = {"state": "idle"}          # idle -> installing -> ready | failed
+
+
+def _qx_prepare():
+    """Runs in a background thread at start: make sure api_quotex can be imported (installs it once if the build did not)."""
+    import importlib
+    import subprocess
+    try:
+        try:
+            import api_quotex  # noqa: F401
+            _QX_LIB["state"] = "ready"
+            return
+        except Exception:  # noqa: BLE001
+            pass
+        if os.environ.get("QX_AUTO_INSTALL", "1") == "0":
+            _QX_LIB["state"] = "failed"
+            return
+        target = os.path.join(os.getcwd(), ".qxlib")
+        tmp = os.path.join(target, "_tmp")
+        os.makedirs(tmp, exist_ok=True)
+        log.warning("api_quotex not found - installing into %s (1-3 minutes)", target)
+        env = dict(os.environ, TMPDIR=tmp)
+        cmd = [sys.executable, "-m", "pip", "install", "--quiet", "--no-cache-dir", "--target", target, "websockets>=12.0,<14", "loguru",
+               "pydantic>=2.0", "setuptools<81", "cloudscraper", "beautifulsoup4", "git+https://github.com/A11ksa/API-Quotex.git"]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=1200, env=env)
+        import site
+        site.addsitedir(target)
+        if target not in sys.path:
+            sys.path.append(target)
+        importlib.invalidate_caches()
+        try:
+            import api_quotex  # noqa: F401
+            _QX_LIB["state"] = "ready"
+            log.info("api_quotex installed and loaded")
+        except Exception as exc:  # noqa: BLE001
+            _QX_LIB["state"] = "failed"
+            top = sorted(os.listdir(target))[:25] if os.path.isdir(target) else []
+            tail = (r.stderr or r.stdout or "")[-400:]
+            log.warning("api_quotex install failed: pip exit %s | import error: %r | pip tail: %s | dir: %s", r.returncode, exc, tail, top)
+    except Exception as exc:  # noqa: BLE001
+        _QX_LIB["state"] = "failed"
+        log.warning("api_quotex prepare crashed: %r", exc)
+
+
+def _qx_prepare_start():
+    if _QX_LIB["state"] == "idle":
+        _QX_LIB["state"] = "installing"
+        threading.Thread(target=_qx_prepare, name="qx-prepare", daemon=True).start()
+
+
 class QuotexData:
     def __init__(self):
         self.client, self.live, self.assets_ts = None, {}, 0.0
         self.lock = asyncio.Lock()
-        self.install_tried = False
 
     def _connected(self):
         v = getattr(self.client, "is_connected", False)
@@ -1557,29 +1606,11 @@ class QuotexData:
         try:
             from api_quotex import AsyncQuotexClient
             return AsyncQuotexClient
-        except Exception:  # noqa: BLE001 - library missing: install it ONCE per start (also covers a build command without it)
-            if os.environ.get("QX_AUTO_INSTALL", "1") == "0" or self.install_tried:
-                raise RuntimeError("Quotex library (api_quotex) is not installed - see the Render logs")
-            self.install_tried = True
-            import importlib
-            import subprocess
-            target = "/tmp/qxlib"
-            log.warning("api_quotex not found - installing it now into %s (about 1-2 minutes)", target)
-            cmd = [sys.executable, "-m", "pip", "install", "--quiet", "--target", target, "websockets>=12.0,<14", "loguru",
-                   "pydantic>=2.0", "setuptools<81", "cloudscraper", "beautifulsoup4", "playwright",
-                   "git+https://github.com/A11ksa/API-Quotex.git"]
-            r = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, timeout=900)
-            if target not in sys.path:
-                sys.path.append(target)               # appended: packages already installed keep priority
-            importlib.invalidate_caches()
-            try:
-                from api_quotex import AsyncQuotexClient
-                log.info("api_quotex installed and loaded")
-                return AsyncQuotexClient
-            except Exception as exc:  # noqa: BLE001
-                tail = (r.stderr or r.stdout or "")[-300:].replace(QX_SSID, "***") if QX_SSID else (r.stderr or "")[-300:]
-                log.warning("api_quotex install failed (pip exit %s, %s): %s", r.returncode, type(exc).__name__, tail)
-                raise RuntimeError("Quotex library install failed - see the Render logs")
+        except Exception:  # noqa: BLE001
+            _qx_prepare_start()
+            st = _QX_LIB["state"]
+            raise RuntimeError("Quotex library is still installing (1-3 minutes after a restart)" if st != "failed"
+                               else "Quotex library install failed - see the Render logs")
 
     async def _connect(self):
         async with self.lock:
@@ -1671,6 +1702,7 @@ if USE_QX:
     run.WORKERS = 3
     run.td_candles = qx_candles
     run.log.info("Data source: Quotex SSID (Twelve Data not used)")
+    _qx_prepare_start()                                 # install/load the Quotex library in the background right at start
 
 
 # ----------------------------- OTC market data (OTCharts) - separate from Twelve Data -----------------------------
