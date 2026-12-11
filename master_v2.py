@@ -1393,7 +1393,7 @@ async def td_candles(symbol, interval, give_up_at=None):
     if _APP is not None and not run.engine_on(_APP) and _APP.bot_data.get("manual_until", 0) < time.time():
         raise RuntimeError("engine is stopped")          # stopped = zero API credits used
     manual = _APP is not None and _APP.bot_data.get("manual_until", 0) >= time.time()
-    if not manual and not _signal_window_ok() and not any(s["pair"] == symbol for s in PENDING):
+    if not manual and not _signal_window_ok(pair=symbol) and not any(s["pair"] == symbol for s in PENDING):
         raise RuntimeError("outside signal hours")       # no API credit spent outside the trading window
     ki = await POOL.acquire(give_up_at)
     resp = await run._http().get("https://api.twelvedata.com/time_series", params={
@@ -1483,9 +1483,15 @@ QUOTEX_LIVE = ("EUR/USD GBP/USD USD/JPY USD/CHF USD/CAD AUD/USD EUR/JPY EUR/CHF 
 BLOCKED_HOURS_UTC = {10}
 
 
-def _signal_window_ok(n=None):
+def is_otc_pair(pair):
+    return str(pair or "").upper().endswith("(OTC)")
+
+
+def _signal_window_ok(n=None, pair=None):
     """Real-market pairs only: Mon-Fri inside SIGNAL_HOURS_UTC (default 7-17 = London + New York hours).
     Weekend and the thin-liquidity hours after the weekly open give no signal. SIGNAL_HOURS_UTC=off disables the hours filter."""
+    if pair and is_otc_pair(pair):
+        return True                                    # OTC assets trade 24/7 (weekends and Asian hours too)
     n = n or datetime.now(timezone.utc)
     wd, h = n.weekday(), n.hour + n.minute / 60
     if wd == 5 or (wd == 6 and h < 22) or (wd == 4 and h >= 22):
@@ -1509,7 +1515,7 @@ except Exception:  # noqa: BLE001 - module missing: bot behaves exactly as befor
 
 
 def gated_evaluate(candles):
-    res = strong_evaluate(candles) if _signal_window_ok() else None
+    res = strong_evaluate(candles) if _signal_window_ok(pair=_CUR.get()) else None
     return _sv2.filter_result(candles, res, _CUR.get() or "?") if _sv2 else res
 
 
@@ -1538,6 +1544,24 @@ def _qx_ssid_value():
 QX_SSID = _qx_ssid_value()
 QX_DEMO = os.environ.get("QX_DEMO", "1") != "0"
 USE_QX = bool(QX_SSID) and (not POOL.keys or os.environ.get("DATA_SOURCE", "").strip().lower() == "quotex")
+
+
+try:
+    QX_OTC = os.environ.get("QX_OTC", "1").strip().lower() not in {"0", "false", "no", "off"}      # QX_OTC=0 turns the OTC pairs off
+    QX_OTC_MIN_PAYOUT = float(os.environ.get("QX_OTC_MIN_PAYOUT", "80") or 80)
+    QX_OTC_MAX = max(1, int(os.environ.get("QX_OTC_MAX", "12") or 12))   # same cap as OTC-SIGNALS: more assets overload the small instance
+except ValueError:
+    QX_OTC, QX_OTC_MIN_PAYOUT, QX_OTC_MAX = True, 80.0, 12
+
+
+def otc_pair_label(sym, info):
+    """Quotex's own platform name + ' (OTC)'  (e.g. 'BITCOIN (OTC)', 'USD/BRL (OTC)'); falls back to the symbol."""
+    name = str((info or {}).get("name") or "").strip()
+    if not name:
+        base = str(sym)[:-4] if str(sym).lower().endswith("_otc") else str(sym)
+        name = f"{base[:3]}/{base[3:]}" if len(base) == 6 and base.isalpha() else base
+    name = re.sub(r"\s*\(\s*OTC\s*\)\s*$", "", name, flags=re.I).strip()
+    return f"{name} (OTC)".upper()
 
 
 _QX_LIB = {"state": "idle"}          # idle -> installing -> ready | failed
@@ -1594,6 +1618,7 @@ def _qx_prepare_start():
 class QuotexData:
     def __init__(self):
         self.client, self.live, self.assets_ts = None, {}, 0.0
+        self.otc = {}                                    # "BITCOIN (OTC)" -> {sym, open, payout}
         self.lock = asyncio.Lock()
 
     def _connected(self):
@@ -1635,14 +1660,24 @@ class QuotexData:
         if not force and time.time() - self.assets_ts < 60:
             return
         raw = await asyncio.wait_for(self.client.get_available_assets(), 45)
-        live = {}
+        live, otc = {}, {}
         for sym, info in (raw or {}).items():
             s = str(sym)
             if s.lower().endswith("_otc") or info.get("is_otc"):
+                label = otc_pair_label(s, info)
+                otc[label] = {"sym": s, "open": bool(info.get("is_open")), "payout": float(info.get("payout") or 0)}
                 continue
             live[s.upper().replace("/", "")] = {"sym": s, "open": bool(info.get("is_open"))}
         if live:
             self.live, self.assets_ts = live, time.time()
+        if otc:
+            self.otc = otc
+
+    def otc_pairs(self):
+        """OTC assets that are open now with payout >= QX_OTC_MIN_PAYOUT, best payout first, at most QX_OTC_MAX of them."""
+        ok = [(k, v) for k, v in self.otc.items() if v["open"] and v["payout"] >= QX_OTC_MIN_PAYOUT]
+        ok.sort(key=lambda kv: -kv[1]["payout"])
+        return [k for k, _ in ok[:QX_OTC_MAX]]
 
     @staticmethod
     def _rows(candles):
@@ -1659,7 +1694,7 @@ class QuotexData:
             await self._refresh()
         except Exception as exc:  # noqa: BLE001
             log.warning("Quotex asset list refresh failed: %s", type(exc).__name__)
-        info = self.live.get(pair.replace("/", "").upper())
+        info = self.otc.get(pair.upper()) if is_otc_pair(pair) else self.live.get(pair.replace("/", "").upper())
         if info is None:
             raise RuntimeError(f"{pair} is not a live pair on Quotex")
         if not info["open"]:
@@ -1684,7 +1719,7 @@ async def qx_candles(symbol, interval, give_up_at=None):
     if _APP is not None and not run.engine_on(_APP) and _APP.bot_data.get("manual_until", 0) < time.time():
         raise RuntimeError("engine is stopped")
     manual = _APP is not None and _APP.bot_data.get("manual_until", 0) >= time.time()
-    if not manual and not _signal_window_ok() and not any(s["pair"] == symbol for s in PENDING):
+    if not manual and not _signal_window_ok(pair=symbol) and not any(s["pair"] == symbol for s in PENDING):
         raise RuntimeError("outside signal hours")
     await run.LIMITER.acquire(give_up_at)
     out = await QX.candles(symbol)
@@ -1693,6 +1728,26 @@ async def qx_candles(symbol, interval, give_up_at=None):
     except Exception as exc:  # noqa: BLE001
         log.warning("result settle failed: %s", type(exc).__name__)
     return out
+
+
+async def otc_pairs_sync(app):
+    """Every 2 minutes: add the open, high-payout Quotex OTC assets to the scan list and drop the ones that closed.
+    Regular pairs are never touched. Needs the Quotex SSID data source (USE_QX) and QX_OTC != 0."""
+    while True:
+        await asyncio.sleep(120)
+        if not (USE_QX and QX_OTC):
+            continue
+        try:
+            await QX._connect()
+            await QX._refresh()
+            want = QX.otc_pairs()
+            added = [p for p in want if p not in run.PAIRS]
+            gone = [p for p in run.PAIRS if is_otc_pair(p) and p not in want]
+            if added or gone:                              # keep the rotation order of everything that stays
+                run.PAIRS[:] = [p for p in run.PAIRS if p not in gone] + added
+                log.info("OTC pairs in the scan list: %d (added: %s | removed: %s)", len(want), ", ".join(added) or "-", ", ".join(gone) or "-")
+        except Exception as exc:  # noqa: BLE001 - Quotex not ready yet / session issue: try again next round
+            log.warning("OTC pair sync skipped: %s", str(exc)[:120])
 
 
 if USE_QX:
@@ -2110,6 +2165,8 @@ async def master_boot(app):
         await cfg_save(app)
     app.bot_data["otc_boot"] = asyncio.get_running_loop().create_task(otc_boot(app))     # OTC data: stream + paced REST
     asyncio.get_running_loop().create_task(force_off_at_boot(app))
+    if USE_QX:
+        app.bot_data["otc_sync_task"] = asyncio.get_running_loop().create_task(run._forever("otc_sync", otc_pairs_sync, app))
     app.bot_data["rotate_task"] = asyncio.get_running_loop().create_task(run._forever("rotate", rotate_loop, app))
     app.bot_data["master_task"] = asyncio.get_running_loop().create_task(run._forever("promo", promo_loop, app))
     if sm is not None:
