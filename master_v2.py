@@ -1688,7 +1688,7 @@ class QuotexData:
                        "l": float(c.low), "c": float(c.close)}
         return [rows[k] for k in sorted(rows)]
 
-    async def candles(self, pair, count=300):
+    async def candles(self, pair, count=300, give_up_at=None):
         await self._connect()
         try:
             await self._refresh()
@@ -1703,12 +1703,19 @@ class QuotexData:
         def fresh(rows):
             return bool(rows) and rows[-1]["t"].timestamp() >= (int(time.time()) // 60) * 60 - 120
 
+        def left(cap):
+            # a signal older than the max delay is dropped anyway: never wait longer than the time that is left
+            return max(3.0, min(cap, (give_up_at - time.time()) if give_up_at else cap))
+
         try:
-            rows = self._rows(await asyncio.wait_for(self.client.get_candles(info["sym"], 60, count), 20))
+            rows = self._rows(await asyncio.wait_for(self.client.get_candles(info["sym"], 60, count), left(20)))
         except asyncio.TimeoutError:
             rows = []
-        if not fresh(rows) and hasattr(self.client, "_request_candles"):
-            rows = self._rows(await asyncio.wait_for(self.client._request_candles(info["sym"], 60, count, None), 25))
+        if not fresh(rows) and hasattr(self.client, "_request_candles") and (give_up_at is None or give_up_at - time.time() > 3):
+            try:
+                rows = self._rows(await asyncio.wait_for(self.client._request_candles(info["sym"], 60, count, None), left(25)))
+            except asyncio.TimeoutError:
+                rows = []
         if not fresh(rows):
             raise RuntimeError(f"{pair}: Quotex candles are stale")
         return rows
@@ -1722,7 +1729,7 @@ async def qx_candles(symbol, interval, give_up_at=None):
     if not manual and not _signal_window_ok(pair=symbol) and not any(s["pair"] == symbol for s in PENDING):
         raise RuntimeError("outside signal hours")
     await run.LIMITER.acquire(give_up_at)
-    out = await QX.candles(symbol)
+    out = await QX.candles(symbol, give_up_at=give_up_at)
     try:
         await settle_pair(symbol, out)
     except Exception as exc:  # noqa: BLE001
@@ -1755,7 +1762,7 @@ if USE_QX:
     run.TD_KEY = run.TD_KEY or "QUOTEX-SSID"          # the engine gates only check that a data source is configured
     run.TD_RPM, run.TD_DAILY_LIMIT = 300, 0             # no Twelve Data quota applies; 0 = no daily limit
     run.LIMITER = run.RateLimiter(run.TD_RPM, 0)
-    run.WORKERS = 3
+    run.WORKERS = max(1, min(8, int(os.environ.get("QX_WORKERS", "6") or 6)))   # more parallel scan workers: slow OTC fetches no longer block the queue
     run.td_candles = qx_candles
     run.log.info("Data source: Quotex SSID (Twelve Data not used)")
     _qx_prepare_start()                                 # install/load the Quotex library in the background right at start
