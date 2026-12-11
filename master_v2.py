@@ -288,6 +288,7 @@ async def send_signal(app, caption, png, only=None):
     else:
         ids = set(only)
     file_id, sent = None, 0
+    smk = _CAP_KEY.pop(caption, None)
     for uid in sorted(ids):
         for _ in range(2):
             try:
@@ -305,8 +306,10 @@ async def send_signal(app, caption, png, only=None):
         await asyncio.sleep(0.05)
     if only is None and CFG["auto_forward"] and CFG["channel_id"]:    # real signals only, never test signals
         try:
-            await app.bot.send_photo(CFG["channel_id"], file_id or InputFile(png, filename="signal.png"),
-                                     caption=caption, parse_mode="HTML")
+            cm = await app.bot.send_photo(CFG["channel_id"], file_id or InputFile(png, filename="signal.png"),
+                                          caption=caption, parse_mode="HTML")
+            if sm is not None and smk:                                       # the result will be posted as a reply under this message
+                await sm.save_ref(app, smk, cm.chat.id, cm.message_id)
             CFG["last_forward"] = "OK " + datetime.now(timezone.utc).strftime("%H:%M:%S UTC")
         except Exception as exc:  # noqa: BLE001
             CFG["last_forward"] = f"FAILED ({type(exc).__name__})"
@@ -353,6 +356,7 @@ def build_caption(pair, tf, res, entry_ts, aligned=False, test=False):
         f"📊 Asset: {f['Asset']}", f"🕐 Entry Time: {f['Entry Time'].replace(' IST', '').strip()}",
         f"⏳ Expiry: {f['Expiry']}", f"🎯 Signal: {f['Signal']}",
         f"🧠 AI Analysis: {_short_analysis(f.get('Analysis', ''))}"]
+    out = "<b>" + html.escape("\n".join(lines)) + "</b>"
     if not test:
         t0 = entry_ts if isinstance(entry_ts, (int, float)) else entry_ts.timestamp()
         key = (pair, int(t0), res["direction"])
@@ -360,10 +364,14 @@ def build_caption(pair, tf, res, entry_ts, aligned=False, test=False):
             _PENDING_KEYS.add(key)
             PENDING.append({"pair": pair, "dir": res["direction"], "t0": int(t0) - int(t0) % 60,
                             "exp": int(run.EXPIRY.get(tf, 2)), "tf": tf, "born": time.time()})
-    return "<b>" + html.escape("\n".join(lines)) + "</b>"
+        _CAP_KEY[out] = f"{pair}|{int(t0) - int(t0) % 60}|{res['direction']}"      # lets send_signal link the channel post to its result
+        while len(_CAP_KEY) > 200:
+            _CAP_KEY.pop(next(iter(_CAP_KEY)))
+    return out
 
 
 PENDING, _PENDING_KEYS = [], set()               # signals waiting for their result
+_CAP_KEY = {}                                   # signal caption -> status-monitor key (pair|entry minute|direction)
 
 
 run.send_signal = send_signal
@@ -2061,6 +2069,7 @@ async def settle_pair(pair, candles):
                 await _sm_result(sig, "X")
             continue
         PENDING.remove(sig)
+        sig["entry_px"], sig["close_px"] = a["o"], z["c"]
         if z["c"] == a["o"]:
             await _sm_result(sig, "D", candles, z)
             continue
