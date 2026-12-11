@@ -1518,6 +1518,158 @@ run.TIMEFRAMES[:] = ["1min"]                       # only 2-minute signals (1M c
 run.EXPIRY["1min"], run.MIN_SCORE_TF["1min"], run.REQUIRE_ALIGN = 2, 4, False
 
 
+# ----------------------------- Quotex SSID data source (candles from the broker session instead of Twelve Data) -----------------------------
+# Active ONLY when no Twelve Data key is set (or DATA_SOURCE=quotex) and a Quotex SSID is in the environment
+# (QX_SSID, or the older spellings QUOTEX_SSID / QOUTEX_SSID). The analysis (strong_evaluate / strict gates / hours / pairs) is unchanged;
+# only the place the 1M candles come from changes. Read-only: this code NEVER places orders.
+def _qx_ssid_value():
+    v = ""
+    for k in ("QX_SSID", "QUOTEX_SSID", "QOUTEX_SSID"):
+        v = (os.environ.get(k) or "").strip()
+        if v:
+            break
+    v = v.strip().strip('"').strip("'").strip()
+    if v and not v.startswith("42["):
+        demo = os.environ.get("QX_DEMO", "1") != "0"
+        v = '42["authorization",{"session":"%s","isDemo":%d,"tournamentId":0}]' % (v, 1 if demo else 0)
+    return v
+
+
+QX_SSID = _qx_ssid_value()
+QX_DEMO = os.environ.get("QX_DEMO", "1") != "0"
+USE_QX = bool(QX_SSID) and (not POOL.keys or os.environ.get("DATA_SOURCE", "").strip().lower() == "quotex")
+
+
+class QuotexData:
+    def __init__(self):
+        self.client, self.live, self.assets_ts = None, {}, 0.0
+        self.lock = asyncio.Lock()
+        self.installing = False
+
+    def _connected(self):
+        v = getattr(self.client, "is_connected", False)
+        try:
+            return bool(v() if callable(v) else v)
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def _client_class(self):
+        try:
+            from api_quotex import AsyncQuotexClient
+            return AsyncQuotexClient
+        except Exception:  # noqa: BLE001 - library missing: install it once (also covers a build command without it)
+            if os.environ.get("QX_AUTO_INSTALL", "1") == "0" or self.installing:
+                raise RuntimeError("Quotex library (api_quotex) is not installed")
+            self.installing = True
+            import importlib
+            import subprocess
+            log.warning("api_quotex not found - installing it now (about 1-2 minutes)")
+            cmd = [sys.executable, "-m", "pip", "install", "--quiet", "websockets>=12.0,<14", "loguru", "pydantic>=2.0", "setuptools<81",
+                   "cloudscraper", "beautifulsoup4", "playwright", "git+https://github.com/A11ksa/API-Quotex.git"]
+            try:
+                r = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, timeout=900)
+            finally:
+                self.installing = False
+            importlib.invalidate_caches()
+            try:
+                from api_quotex import AsyncQuotexClient
+                return AsyncQuotexClient
+            except Exception as exc:  # noqa: BLE001
+                log.warning("api_quotex install failed (pip exit %s): %s", getattr(r, "returncode", "?"), type(exc).__name__)
+                raise RuntimeError("Quotex library install failed")
+
+    async def _connect(self):
+        async with self.lock:
+            if self.client is not None and self._connected():
+                return
+            Client = await self._client_class()
+            if self.client is not None:
+                try:
+                    await asyncio.wait_for(self.client.disconnect(), 10)
+                except Exception:  # noqa: BLE001
+                    pass
+            self.client = Client(ssid=QX_SSID, is_demo=QX_DEMO, auto_reconnect=True)
+            ok = await asyncio.wait_for(self.client.connect(), 90)
+            if not ok:
+                self.client = None
+                raise RuntimeError("Quotex session expired - put a fresh SSID in Render -> Environment")
+            log.info("Quotex connected (SSID data source)")
+            await self._refresh(force=True)
+
+    async def _refresh(self, force=False):
+        if not force and time.time() - self.assets_ts < 60:
+            return
+        raw = await asyncio.wait_for(self.client.get_available_assets(), 45)
+        live = {}
+        for sym, info in (raw or {}).items():
+            s = str(sym)
+            if s.lower().endswith("_otc") or info.get("is_otc"):
+                continue
+            live[s.upper().replace("/", "")] = {"sym": s, "open": bool(info.get("is_open"))}
+        if live:
+            self.live, self.assets_ts = live, time.time()
+
+    @staticmethod
+    def _rows(candles):
+        rows = {}
+        for c in candles or []:
+            t = int(c.timestamp.timestamp())
+            rows[t] = {"t": datetime.fromtimestamp(t, tz=timezone.utc), "o": float(c.open), "h": float(c.high),
+                       "l": float(c.low), "c": float(c.close)}
+        return [rows[k] for k in sorted(rows)]
+
+    async def candles(self, pair, count=300):
+        await self._connect()
+        try:
+            await self._refresh()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Quotex asset list refresh failed: %s", type(exc).__name__)
+        info = self.live.get(pair.replace("/", "").upper())
+        if info is None:
+            raise RuntimeError(f"{pair} is not a live pair on Quotex")
+        if not info["open"]:
+            raise RuntimeError(f"{pair} is closed on Quotex")
+
+        def fresh(rows):
+            return bool(rows) and rows[-1]["t"].timestamp() >= (int(time.time()) // 60) * 60 - 120
+
+        try:
+            rows = self._rows(await asyncio.wait_for(self.client.get_candles(info["sym"], 60, count), 20))
+        except asyncio.TimeoutError:
+            rows = []
+        if not fresh(rows) and hasattr(self.client, "_request_candles"):
+            rows = self._rows(await asyncio.wait_for(self.client._request_candles(info["sym"], 60, count, None), 25))
+        if not fresh(rows):
+            raise RuntimeError(f"{pair}: Quotex candles are stale")
+        return rows
+
+
+async def qx_candles(symbol, interval, give_up_at=None):
+    """Same contract as td_candles: 1M candles oldest -> newest as {t,o,h,l,c}; closed_only() later drops the forming one."""
+    if _APP is not None and not run.engine_on(_APP) and _APP.bot_data.get("manual_until", 0) < time.time():
+        raise RuntimeError("engine is stopped")
+    manual = _APP is not None and _APP.bot_data.get("manual_until", 0) >= time.time()
+    if not manual and not _signal_window_ok() and not any(s["pair"] == symbol for s in PENDING):
+        raise RuntimeError("outside signal hours")
+    await run.LIMITER.acquire(give_up_at)
+    out = await QX.candles(symbol)
+    try:
+        await settle_pair(symbol, out)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("result settle failed: %s", type(exc).__name__)
+    return out
+
+
+if USE_QX:
+    QX = QuotexData()
+    run.TD_KEY = run.TD_KEY or "QUOTEX-SSID"          # the engine gates only check that a data source is configured
+    run.TD_RPM, run.TD_DAILY_LIMIT = 300, 0             # no Twelve Data quota applies; 0 = no daily limit
+    run.LIMITER = run.RateLimiter(run.TD_RPM, 0)
+    run.WORKERS = 3
+    run.td_candles = qx_candles
+    run.log.info("Data source: Quotex SSID (Twelve Data not used)")
+
+
 # ----------------------------- OTC market data (OTCharts) - separate from Twelve Data -----------------------------
 # OTC signals are calculated ONLY from OTC candles. Twelve Data keeps serving the regular pairs; the two are never mixed.
 try:
