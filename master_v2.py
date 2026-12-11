@@ -1727,6 +1727,11 @@ class QuotexData:
             except asyncio.TimeoutError:
                 rows = []
         if not fresh(rows):
+            if rows:
+                try:                                     # finished signals only need older candles: settle them even when the feed is stale
+                    await settle_pair(pair, rows)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("result settle failed: %s", type(exc).__name__)
             raise RuntimeError(f"{pair}: Quotex candles are stale")
         return rows
 
