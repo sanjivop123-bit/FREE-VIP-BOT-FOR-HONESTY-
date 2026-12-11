@@ -183,7 +183,8 @@ def _pairs(raw):
     out = []
     for p in raw.split(","):
         p = p.strip().upper()
-        if re.match(r"^[A-Z]{3}/[A-Z]{3}$", p) and p not in out:
+        # regular pair (EUR/USD) or a Quotex OTC asset by its platform name (BITCOIN (OTC), USD/BRL (OTC), AXIE INFINITY (OTC))
+        if (re.match(r"^[A-Z]{3}/[A-Z]{3}$", p) or re.match(r"^[A-Z0-9][A-Z0-9 ./&'-]{0,28} \(OTC\)$", p)) and p not in out:
             out.append(p)
     return out
 
