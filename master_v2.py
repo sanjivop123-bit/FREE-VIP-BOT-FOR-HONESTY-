@@ -1542,6 +1542,8 @@ def _qx_ssid_value():
 
 
 QX_SSID = _qx_ssid_value()
+_QX_ENV_SSID = QX_SSID                              # what Render -> Environment holds (a /token SSID is only used while this is unchanged)
+_SSID_ALERT = {"t": 0.0}
 QX_DEMO = os.environ.get("QX_DEMO", "1") != "0"
 USE_QX = bool(QX_SSID) and (not POOL.keys or os.environ.get("DATA_SOURCE", "").strip().lower() == "quotex")
 
@@ -1755,6 +1757,10 @@ async def otc_pairs_sync(app):
                 log.info("OTC pairs in the scan list: %d (added: %s | removed: %s)", len(want), ", ".join(added) or "-", ", ".join(gone) or "-")
         except Exception as exc:  # noqa: BLE001 - Quotex not ready yet / session issue: try again next round
             log.warning("OTC pair sync skipped: %s", str(exc)[:120])
+            if "expired" in str(exc) and time.time() - _SSID_ALERT["t"] > 10800:      # at most one alert per 3 hours
+                _SSID_ALERT["t"] = time.time()
+                await run.alert_admins(app, "🔑 Quotex SSID expired - signals are stopped.\nFix: send /token and then the new SSID "
+                                            "(or /token <new SSID> in one message). No Render change needed.")
 
 
 if USE_QX:
@@ -2154,6 +2160,7 @@ async def master_boot(app):
     while app.bot_data.get("store") is None or not app.running:
         await asyncio.sleep(2)
     await cfg_load(app)
+    await load_saved_ssid(app)
     apply_saved()
     if CFG.get("migr_ref") != 1:                   # one time: old referral link saved in the database -> new link
         CFG["referral"], CFG["migr_ref"] = NEW_REF, 1
@@ -2182,6 +2189,116 @@ async def master_boot(app):
              CFG["channel_id"] or "none", "ON" if CFG["promo_on"] else "OFF", CFG["promo_hours"])
 
 
+# ----------------------------- /token : change the Quotex SSID from Telegram (admin only) -----------------------------
+def _norm_ssid(v):
+    v = (v or "").strip().strip('"').strip("'").strip()
+    if v and not v.startswith("42["):
+        v = '42["authorization",{"session":"%s","isDemo":%d,"tournamentId":0}]' % (v, 1 if QX_DEMO else 0)
+    return v
+
+
+async def _ssid_db_get(app):
+    pool = run._pool(app)
+    if pool is None:
+        return None
+    try:
+        await run._ensure_table(app)
+        row = await pool.fetchrow("SELECT v FROM bot_engine_state WHERE k='qx_ssid'")
+        return json.loads(row["v"]) if row else None
+    except Exception as exc:  # noqa: BLE001
+        log.warning("saved SSID could not be read: %s", type(exc).__name__)
+        return None
+
+
+async def _ssid_db_set(app, ssid):
+    pool = run._pool(app)
+    if pool is None:
+        return False
+    try:
+        await run._ensure_table(app)
+        await pool.execute("INSERT INTO bot_engine_state (k, v) VALUES ('qx_ssid', $1) ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v",
+                           json.dumps({"ssid": ssid, "env": _QX_ENV_SSID}))
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log.warning("SSID could not be saved: %s", type(exc).__name__)
+        return False
+
+
+async def load_saved_ssid(app):
+    """At boot: use the SSID saved by /token, unless Render -> Environment was changed after it (then the environment is newer)."""
+    global QX_SSID
+    saved = await _ssid_db_get(app)
+    if saved and saved.get("ssid") and saved.get("env") == _QX_ENV_SSID:
+        QX_SSID = saved["ssid"]
+        log.info("Quotex SSID loaded from the database (set with /token)")
+
+
+async def apply_new_ssid(app, new):
+    """Reconnect Quotex with the new SSID. Only a working SSID is kept and saved; otherwise the old one stays."""
+    global QX_SSID
+    q = globals().get("QX")
+    if q is None:
+        return False, "Quotex SSID mode is not active (QX_SSID must be set once in Render -> Environment)"
+    old = QX_SSID
+    QX_SSID = new
+    try:
+        if q.client is not None:
+            try:
+                await asyncio.wait_for(q.client.disconnect(), 10)
+            except Exception:  # noqa: BLE001
+                pass
+            q.client = None
+        await q._connect()
+        await q._refresh(force=True)
+    except Exception as exc:  # noqa: BLE001
+        QX_SSID, q.client = old, None
+        return False, str(exc)[:150]
+    await _ssid_db_set(app, new)
+    return True, ""
+
+
+async def _set_token(update, context, raw):
+    msg, chat = update.effective_message, update.effective_chat
+    try:
+        await msg.delete()                          # the SSID is a secret: remove it from the chat
+    except Exception:  # noqa: BLE001
+        pass
+    new = _norm_ssid(raw)
+    if len(new) < 25:
+        await context.bot.send_message(chat.id, "❌ That does not look like an SSID. Send /token again, then the full SSID.")
+        return
+    await context.bot.send_message(chat.id, "⏳ Connecting to Quotex with the new SSID...")
+    ok, err = await apply_new_ssid(context.application, new)
+    if ok:
+        saved = run._pool(context.application) is not None
+        await context.bot.send_message(chat.id, "✅ New SSID works - Quotex connected." + (
+            "\nSaved: it stays after restarts and deploys." if saved else "\n(No database: it lasts until the next restart.)")
+            + ("\nPress START ENGINE if the engine is stopped." if not run.engine_on(context.application) else ""))
+        _SSID_ALERT["t"] = 0.0
+    else:
+        await context.bot.send_message(chat.id, f"❌ Quotex did not accept this SSID ({err}). The old one was kept. "
+                                                "Copy a fresh SSID from Quotex and send /token again.")
+
+
+@admin_only
+async def cmd_token(update, context):
+    parts = (update.effective_message.text or "").split(None, 1)
+    if len(parts) > 1 and parts[1].strip():
+        await _set_token(update, context, parts[1])
+    else:
+        context.user_data["await_token"] = True
+        await update.effective_message.reply_text("🔑 Send the new Quotex SSID now, as your next message.\n"
+                                                  "(It is deleted from the chat right after.)")
+    raise ApplicationHandlerStop
+
+
+async def on_token_text(update, context):
+    if context.user_data.get("await_token") and adm(update, context):
+        context.user_data.pop("await_token", None)
+        await _set_token(update, context, update.effective_message.text or "")
+        raise ApplicationHandlerStop
+
+
 _prev_build = bot_main.build_application
 _prev_http = bot_main.make_http_app
 
@@ -2194,6 +2311,8 @@ def _build(settings, polling):
     app.add_handler(CommandHandler("autosignal", mark_manual), group=-1)
     app.add_handler(CallbackQueryHandler(block_member_start, pattern=r"^sig:start$"), group=-1)
     app.add_handler(CommandHandler("startsignals", block_member_start), group=-1)
+    app.add_handler(CommandHandler("token", cmd_token), group=-1)
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & private, on_token_text), group=-1)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & private, on_text), group=-1)
     app.add_handler(CallbackQueryHandler(on_menu, pattern=r"^m:"))
     app.add_handler(CallbackQueryHandler(on_edit, pattern=r"^e:"))
