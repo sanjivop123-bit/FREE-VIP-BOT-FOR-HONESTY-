@@ -2099,8 +2099,8 @@ async def master_boot(app):
     if CFG.get("score_v") != 1:                    # one time: the old saved score (70) gave too few signals
         CFG["min_score"], CFG["score_v"] = 55, 1
         await cfg_save(app)
-    if int(CFG.get("pairs_v") or 0) < 11:           # one time: pairs picked from win/loss history (later /admin edits are kept)
-        CFG["vals"]["pairs"], CFG["pairs_v"] = list(MY_PAIRS), 11
+    if int(CFG.get("pairs_v") or 0) < 12:           # one time: ALL assets = every Quotex live pair + the 28 core pairs (later /admin edits are kept)
+        CFG["vals"]["pairs"], CFG["pairs_v"] = list(dict.fromkeys(list(QUOTEX_LIVE) + list(ALL_PAIRS))), 12
         SETTINGS["pairs"][3](CFG["vals"]["pairs"])
         await cfg_save(app)
     if CFG.get("acc_v") != 1:                      # one time: accuracy first -> strong volume + 5 min cooldown per pair
