@@ -1544,7 +1544,7 @@ class QuotexData:
     def __init__(self):
         self.client, self.live, self.assets_ts = None, {}, 0.0
         self.lock = asyncio.Lock()
-        self.installing = False
+        self.install_tried = False
 
     def _connected(self):
         v = getattr(self.client, "is_connected", False)
@@ -1557,26 +1557,29 @@ class QuotexData:
         try:
             from api_quotex import AsyncQuotexClient
             return AsyncQuotexClient
-        except Exception:  # noqa: BLE001 - library missing: install it once (also covers a build command without it)
-            if os.environ.get("QX_AUTO_INSTALL", "1") == "0" or self.installing:
-                raise RuntimeError("Quotex library (api_quotex) is not installed")
-            self.installing = True
+        except Exception:  # noqa: BLE001 - library missing: install it ONCE per start (also covers a build command without it)
+            if os.environ.get("QX_AUTO_INSTALL", "1") == "0" or self.install_tried:
+                raise RuntimeError("Quotex library (api_quotex) is not installed - see the Render logs")
+            self.install_tried = True
             import importlib
             import subprocess
-            log.warning("api_quotex not found - installing it now (about 1-2 minutes)")
-            cmd = [sys.executable, "-m", "pip", "install", "--quiet", "websockets>=12.0,<14", "loguru", "pydantic>=2.0", "setuptools<81",
-                   "cloudscraper", "beautifulsoup4", "playwright", "git+https://github.com/A11ksa/API-Quotex.git"]
-            try:
-                r = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, timeout=900)
-            finally:
-                self.installing = False
+            target = "/tmp/qxlib"
+            log.warning("api_quotex not found - installing it now into %s (about 1-2 minutes)", target)
+            cmd = [sys.executable, "-m", "pip", "install", "--quiet", "--target", target, "websockets>=12.0,<14", "loguru",
+                   "pydantic>=2.0", "setuptools<81", "cloudscraper", "beautifulsoup4", "playwright",
+                   "git+https://github.com/A11ksa/API-Quotex.git"]
+            r = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, timeout=900)
+            if target not in sys.path:
+                sys.path.append(target)               # appended: packages already installed keep priority
             importlib.invalidate_caches()
             try:
                 from api_quotex import AsyncQuotexClient
+                log.info("api_quotex installed and loaded")
                 return AsyncQuotexClient
             except Exception as exc:  # noqa: BLE001
-                log.warning("api_quotex install failed (pip exit %s): %s", getattr(r, "returncode", "?"), type(exc).__name__)
-                raise RuntimeError("Quotex library install failed")
+                tail = (r.stderr or r.stdout or "")[-300:].replace(QX_SSID, "***") if QX_SSID else (r.stderr or "")[-300:]
+                log.warning("api_quotex install failed (pip exit %s, %s): %s", r.returncode, type(exc).__name__, tail)
+                raise RuntimeError("Quotex library install failed - see the Render logs")
 
     async def _connect(self):
         async with self.lock:
