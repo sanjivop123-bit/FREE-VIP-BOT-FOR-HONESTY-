@@ -1630,6 +1630,8 @@ class QuotexData:
         self.client, self.live, self.assets_ts = None, {}, 0.0
         self.otc = {}                                    # "BITCOIN (OTC)" -> {sym, open, payout}
         self.lock = asyncio.Lock()
+        self._down_until, self._down_msg = 0.0, ""       # dead-session fail-fast window (see _connect)
+        self._rf_task = None                             # background asset-list refresh (see _kick_refresh)
 
     def _connected(self):
         v = getattr(self.client, "is_connected", False)
@@ -1649,9 +1651,15 @@ class QuotexData:
                                else "Quotex library install failed - see the Render logs")
 
     async def _connect(self):
+        # STALE-FIX: while the Quotex session is dead, fail at once instead of letting every scan worker queue up behind a
+        # 90 s connect attempt (that jam made the queued scans age past the max delay and be counted as "stale skipped").
+        if time.time() < self._down_until and not (self.client is not None and self._connected()):
+            raise RuntimeError(self._down_msg)
         async with self.lock:
             if self.client is not None and self._connected():
                 return
+            if time.time() < self._down_until:
+                raise RuntimeError(self._down_msg)
             Client = await self._client_class()
             if self.client is not None:
                 try:
@@ -1659,10 +1667,18 @@ class QuotexData:
                 except Exception:  # noqa: BLE001
                     pass
             self.client = Client(ssid=QX_SSID, is_demo=QX_DEMO, auto_reconnect=True)
-            ok = await asyncio.wait_for(self.client.connect(), 90)
+            try:
+                ok = await asyncio.wait_for(self.client.connect(), 90)
+            except Exception as exc:  # noqa: BLE001
+                self.client = None
+                self._down_until, self._down_msg = time.time() + 30, f"Quotex connect failed ({type(exc).__name__})"
+                raise
             if not ok:
                 self.client = None
-                raise RuntimeError("Quotex session expired - put a fresh SSID in Render -> Environment")
+                self._down_msg = "Quotex session expired - put a fresh SSID in Render -> Environment"
+                self._down_until = time.time() + 30
+                raise RuntimeError(self._down_msg)
+            self._down_until = 0.0
             log.info("Quotex connected (SSID data source)")
             await self._refresh(force=True)
 
@@ -1683,6 +1699,19 @@ class QuotexData:
         if otc:
             self.otc = otc
 
+    def _kick_refresh(self):
+        """STALE-FIX: refresh the asset list in the background, so no scan worker waits for it at the candle boundary."""
+        t = self._rf_task
+        if t is not None and not t.done():
+            return
+
+        async def _run():
+            try:
+                await self._refresh()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Quotex asset list refresh failed: %s", type(exc).__name__)
+        self._rf_task = asyncio.ensure_future(_run())
+
     def otc_pairs(self):
         """OTC assets that are open now with payout >= QX_OTC_MIN_PAYOUT, best payout first, at most QX_OTC_MAX of them."""
         ok = [(k, v) for k, v in self.otc.items() if v["open"] and v["payout"] >= QX_OTC_MIN_PAYOUT]
@@ -1700,10 +1729,13 @@ class QuotexData:
 
     async def candles(self, pair, count=300, give_up_at=None):
         await self._connect()
-        try:
-            await self._refresh()
-        except Exception as exc:  # noqa: BLE001
-            log.warning("Quotex asset list refresh failed: %s", type(exc).__name__)
+        if self.live and self.assets_ts and time.time() - self.assets_ts >= 60:
+            self._kick_refresh()                     # the list we have is at most a little over a minute old: scan right away
+        else:
+            try:
+                await self._refresh()
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Quotex asset list refresh failed: %s", type(exc).__name__)
         info = self.otc.get(pair.upper()) if is_otc_pair(pair) else self.live.get(pair.replace("/", "").upper())
         if info is None:
             raise RuntimeError(f"{pair} is not a live pair on Quotex")
@@ -1746,6 +1778,24 @@ class QuotexData:
         return rows
 
 
+_QX_T = {"n": 0, "sum": 0.0, "max": 0.0, "slow": 0}
+
+
+def _qx_time(dt):
+    _QX_T["n"] += 1
+    _QX_T["sum"] += dt
+    _QX_T["max"] = max(_QX_T["max"], dt)
+    if dt > 15:
+        _QX_T["slow"] += 1
+
+
+def _qx_time_log():
+    if _QX_T["n"]:
+        log.info("Quotex fetch timing (last 2 min): n=%d avg=%.1fs max=%.1fs slow(>15s)=%d",
+                 _QX_T["n"], _QX_T["sum"] / _QX_T["n"], _QX_T["max"], _QX_T["slow"])
+    _QX_T.update(n=0, sum=0.0, max=0.0, slow=0)
+
+
 async def qx_candles(symbol, interval, give_up_at=None):
     """Same contract as td_candles: 1M candles oldest -> newest as {t,o,h,l,c}; closed_only() later drops the forming one."""
     if _APP is not None and not run.engine_on(_APP) and _APP.bot_data.get("manual_until", 0) < time.time():
@@ -1754,7 +1804,11 @@ async def qx_candles(symbol, interval, give_up_at=None):
     if not manual and not _signal_window_ok(pair=symbol) and not any(s["pair"] == symbol for s in PENDING):
         raise RuntimeError("outside signal hours")
     await run.LIMITER.acquire(give_up_at)
-    out = await QX.candles(symbol, give_up_at=give_up_at)
+    _t0 = time.time()
+    try:
+        out = await QX.candles(symbol, give_up_at=give_up_at)
+    finally:
+        _qx_time(time.time() - _t0)
     try:
         await settle_pair(symbol, out)
     except Exception as exc:  # noqa: BLE001
@@ -1767,6 +1821,7 @@ async def otc_pairs_sync(app):
     Regular pairs are never touched. Needs the Quotex SSID data source (USE_QX) and QX_OTC != 0."""
     while True:
         await asyncio.sleep(120)
+        _qx_time_log()
         if not (USE_QX and QX_OTC):
             continue
         try:
@@ -2272,6 +2327,7 @@ async def apply_new_ssid(app, new):
             except Exception:  # noqa: BLE001
                 pass
             q.client = None
+        q._down_until = 0.0                          # a new SSID: try to connect right now
         await q._connect()
         await q._refresh(force=True)
     except Exception as exc:  # noqa: BLE001
