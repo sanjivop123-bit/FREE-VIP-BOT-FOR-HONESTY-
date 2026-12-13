@@ -1561,6 +1561,39 @@ def _qx_ssid_value():
 QX_SSID = _qx_ssid_value()
 _QX_ENV_SSID = QX_SSID                              # what Render -> Environment holds (a /token SSID is only used while this is unchanged)
 _SSID_ALERT = {"t": 0.0}
+_APP = {"app": None}
+_LOGIN = {"t": 0.0}
+
+
+async def _qx_auto_login():
+    """Optional: QX_EMAIL + QX_PASSWORD set -> fetch a fresh Quotex session when the SSID expired (max once per 30 min). Credentials are never logged."""
+    global QX_SSID
+    email, pwd = os.environ.get("QX_EMAIL", "").strip(), os.environ.get("QX_PASSWORD", "")
+    if not (email and pwd) or time.time() - _LOGIN["t"] < 1800:
+        return False
+    _LOGIN["t"] = time.time()
+    try:
+        from api_quotex.login import get_ssid
+        ok, data = await asyncio.wait_for(get_ssid(email=email, password=pwd, is_demo=QX_DEMO), 240)
+        new = _norm_ssid(str((data or {}).get("ssid") or "")) if ok else ""
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Quotex auto-login failed: %s", type(exc).__name__)
+        return False
+    if len(new) < 25:
+        log.warning("Quotex auto-login got no session (captcha/PIN?)")
+        return False
+    QX_SSID = new
+    log.info("Quotex auto-login OK - new session")
+    app = _APP["app"]
+    if app is not None:
+        await _ssid_db_set(app, new)
+        try:
+            await run.alert_admins(app, "🔑 Quotex SSID expired - auto-login OK, new session saved. No action needed.")
+        except Exception:  # noqa: BLE001
+            pass
+    return True
+
+
 QX_DEMO = os.environ.get("QX_DEMO", "1") != "0"
 USE_QX = bool(QX_SSID) and (not POOL.keys or os.environ.get("DATA_SOURCE", "").strip().lower() == "quotex")
 
@@ -1669,6 +1702,9 @@ class QuotexData:
                     pass
             self.client = Client(ssid=QX_SSID, is_demo=QX_DEMO, auto_reconnect=True)
             ok = await asyncio.wait_for(self.client.connect(), 90)
+            if not ok and await _qx_auto_login():
+                self.client = Client(ssid=QX_SSID, is_demo=QX_DEMO, auto_reconnect=True)
+                ok = await asyncio.wait_for(self.client.connect(), 90)
             if not ok:
                 self.client = None
                 raise RuntimeError("Quotex session expired - put a fresh SSID in Render -> Environment")
@@ -2260,6 +2296,7 @@ async def _ssid_db_set(app, ssid):
 async def load_saved_ssid(app):
     """At boot: use the SSID saved by /token, unless Render -> Environment was changed after it (then the environment is newer)."""
     global QX_SSID
+    _APP["app"] = app
     saved = await _ssid_db_get(app)
     if saved and saved.get("ssid") and saved.get("env") == _QX_ENV_SSID:
         QX_SSID = saved["ssid"]
