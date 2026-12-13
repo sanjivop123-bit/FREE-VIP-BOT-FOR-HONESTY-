@@ -1561,7 +1561,7 @@ def _qx_ssid_value():
 QX_SSID = _qx_ssid_value()
 _QX_ENV_SSID = QX_SSID                              # what Render -> Environment holds (a /token SSID is only used while this is unchanged)
 _SSID_ALERT = {"t": 0.0}
-_APP = {"app": None}
+_AUTO_APP = {"app": None}
 _LOGIN = {"t": 0.0}
 
 
@@ -1589,7 +1589,7 @@ async def _qx_auto_login():
         return False
     QX_SSID = new
     log.info("Quotex auto-login OK - new session")
-    app = _APP["app"]
+    app = _AUTO_APP["app"]
     if app is not None:
         await _ssid_db_set(app, new)
         try:
@@ -2301,7 +2301,7 @@ async def _ssid_db_set(app, ssid):
 async def load_saved_ssid(app):
     """At boot: use the SSID saved by /token, unless Render -> Environment was changed after it (then the environment is newer)."""
     global QX_SSID
-    _APP["app"] = app
+    _AUTO_APP["app"] = app
     saved = await _ssid_db_get(app)
     if saved and saved.get("ssid") and saved.get("env") == _QX_ENV_SSID:
         QX_SSID = saved["ssid"]
