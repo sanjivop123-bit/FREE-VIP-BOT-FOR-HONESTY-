@@ -289,6 +289,7 @@ async def send_signal(app, caption, png, only=None):
         ids = set(only)
     file_id, sent = None, 0
     smk = _CAP_KEY.pop(caption, None)
+    posts = []                                                       # (chat, message id, is private) of every copy of this signal
     for uid in sorted(ids):
         for _ in range(2):
             try:
@@ -296,6 +297,7 @@ async def send_signal(app, caption, png, only=None):
                                              parse_mode="HTML", reply_markup=run.STOP_KB)
                 file_id = file_id or m.photo[-1].file_id
                 sent += 1
+                posts.append((uid, m.message_id, True))
                 break
             except RetryAfter as exc:
                 ra = exc.retry_after
@@ -308,12 +310,18 @@ async def send_signal(app, caption, png, only=None):
         try:
             cm = await app.bot.send_photo(CFG["channel_id"], file_id or InputFile(png, filename="signal.png"),
                                           caption=caption, parse_mode="HTML")
+            posts.append((cm.chat.id, cm.message_id, False))
             if sm is not None and smk:                                       # the result will be posted as a reply under this message
                 await sm.save_ref(app, smk, cm.chat.id, cm.message_id)
             CFG["last_forward"] = "OK " + datetime.now(timezone.utc).strftime("%H:%M:%S UTC")
         except Exception as exc:  # noqa: BLE001
             CFG["last_forward"] = f"FAILED ({type(exc).__name__})"
             log.warning("master: channel forward failed: %s", type(exc).__name__)
+    if only is None and sm is not None and smk and posts and hasattr(sm, "save_targets"):   # result is written INTO these posts
+        try:
+            await sm.save_targets(app, smk, caption, posts)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("signal targets not stored: %s", type(exc).__name__)
     return sent, len(ids)
 
 
@@ -1249,6 +1257,7 @@ try:                                   # optional add-on: signal status monitor 
     import status_monitor as sm
     sm.POOL_FN = run._pool
     sm.RENDER, sm.TZ_OFFSET = run.render_chart, run.UTC_OFFSET_MIN
+    sm.KB = run.STOP_KB
 except Exception as _exc:  # noqa: BLE001
     sm = None
     run.log.warning("status_monitor not loaded: %s", type(_exc).__name__)
