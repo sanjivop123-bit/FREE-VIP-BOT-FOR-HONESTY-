@@ -1631,6 +1631,7 @@ class QuotexData:
         self.otc = {}                                    # "BITCOIN (OTC)" -> {sym, open, payout}
         self.lock = asyncio.Lock()
         self._down_until, self._down_msg = 0.0, ""       # dead-session fail-fast window (see _connect)
+        self._fresh_t = time.time()                      # last time Quotex gave fresh candles (dead-feed watchdog)
         self._rf_task = None                             # background asset-list refresh (see _kick_refresh)
 
     def _connected(self):
@@ -1775,6 +1776,7 @@ class QuotexData:
                     log.warning("result settle failed: %s", type(exc).__name__)
             raise RuntimeError(f"{pair}: Quotex candles are stale")
         self._stale_n = 0
+        self._fresh_t = time.time()
         return rows
 
 
@@ -1816,6 +1818,9 @@ async def qx_candles(symbol, interval, give_up_at=None):
     return out
 
 
+_FEED_ALERT = {"t": 0.0, "sent": False}
+
+
 async def otc_pairs_sync(app):
     """Every 2 minutes: add the open, high-payout Quotex OTC assets to the scan list and drop the ones that closed.
     Regular pairs are never touched. Needs the Quotex SSID data source (USE_QX) and QX_OTC != 0."""
@@ -1824,6 +1829,18 @@ async def otc_pairs_sync(app):
         _qx_time_log()
         if not (USE_QX and QX_OTC):
             continue
+        try:                                               # dead-feed watchdog: tell the admin early instead of failing silently all night
+            dead = time.time() - QX._fresh_t
+            if run.engine_on(app) and dead > 1200:
+                if time.time() - _FEED_ALERT["t"] > 1800:  # repeat at most every 30 min
+                    _FEED_ALERT.update(t=time.time(), sent=True)
+                    await run.alert_admins(app, f"⚠️ Quotex data feed is dead for {int(dead // 60)} min - no fresh candles, so no signals.\n"
+                                                "Fix: send /token and then a fresh SSID (log in to Quotex again and copy it).")
+            elif _FEED_ALERT["sent"] and dead < 300:
+                _FEED_ALERT.update(t=0.0, sent=False)
+                await run.alert_admins(app, "✅ Quotex data feed is back - scanning normally.")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("feed watchdog failed: %s", type(exc).__name__)
         try:
             await QX._connect()
             await QX._refresh()
