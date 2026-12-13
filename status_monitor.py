@@ -15,12 +15,14 @@ Environment variables (all optional except SM_CHANNEL_ID):
 """
 import asyncio
 import html
+import json
 import logging
 import os
+import re
 import time
 from datetime import datetime, timezone
 
-from telegram.error import RetryAfter, TelegramError
+from telegram.error import BadRequest, RetryAfter, TelegramError
 
 try:
     from telegram import ReplyParameters
@@ -33,6 +35,8 @@ RENDER = None                       # master_v2 sets this to run.render_chart (c
 TZ_OFFSET = 0                       # minutes, for the chart time labels
 _CHARTS = {}                        # signal key -> chart PNG, waiting to be posted with its result
 REFS = {}                           # signal key -> (chat_id, message_id) of the signal post: its result is posted as a reply UNDER it
+TARGETS = {}                        # signal key -> (caption, [(chat_id, message_id, is_private_chat)]): the result is written INTO these posts
+KB = None                           # master_v2 sets this to the 'Stop signals' keyboard that private signal posts carry
 PX = {}                             # signal key -> (entry price, close price) used for the result
 _CH_ID = {}
 
@@ -82,6 +86,7 @@ async def _ensure(pool):
         "created BIGINT NOT NULL, resolved BIGINT)")
     await pool.execute("CREATE TABLE IF NOT EXISTS sm_posted (k TEXT PRIMARY KEY, ts BIGINT NOT NULL)")
     await pool.execute("CREATE TABLE IF NOT EXISTS sm_refs (k TEXT PRIMARY KEY, chat BIGINT NOT NULL, mid BIGINT NOT NULL, ts BIGINT NOT NULL)")
+    await pool.execute("CREATE TABLE IF NOT EXISTS sm_targets (k TEXT PRIMARY KEY, caption TEXT NOT NULL, msgs TEXT NOT NULL, ts BIGINT NOT NULL)")
     await pool.execute("UPDATE sm_signals SET result='DRAW', note='closed at the entry price (refund)' "
                        "WHERE result='UNKNOWN' AND note LIKE 'closed at the entry price%'")
     _READY = True
@@ -140,6 +145,77 @@ async def _channel_id(app):
         except TelegramError:
             return None
     return _CH_ID["id"]
+
+
+async def save_targets(app, key, caption, msgs):
+    """master_v2 calls this after a signal was sent. msgs = [(chat_id, message_id, is_private_chat)].
+    When the result is known it is written INTO these posts (the caption gets a Result line)."""
+    clean = [(int(c), int(m), bool(d)) for c, m, d in msgs]
+    TARGETS[key] = (caption, clean)
+    while len(TARGETS) > 300:
+        TARGETS.pop(next(iter(TARGETS)))
+    pool = POOL_FN(app) if POOL_FN else None
+    if pool is None:
+        return
+    try:
+        await _ensure(pool)
+        await pool.execute("INSERT INTO sm_targets (k, caption, msgs, ts) VALUES ($1, $2, $3, $4) "
+                           "ON CONFLICT (k) DO UPDATE SET caption=EXCLUDED.caption, msgs=EXCLUDED.msgs",
+                           key, caption, json.dumps(clean), int(time.time()))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("signal targets not saved: %s", type(exc).__name__)
+
+
+async def _get_targets(pool, key):
+    if key in TARGETS:
+        return TARGETS[key]
+    try:
+        r = await pool.fetchrow("SELECT caption, msgs FROM sm_targets WHERE k=$1", key)
+        return (r["caption"], [(int(c), int(m), bool(d)) for c, m, d in json.loads(r["msgs"])]) if r else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def result_line(row):
+    head = {"WIN": "✅ WIN", "LOSS": "❌ LOSS", "DRAW": "🤝 DRAW (refund)"}.get(row["result"], "⚠️ Result unavailable")
+    return "<b>━━━━━━━━━━━━━━\n📌 Result: " + head + "</b>"
+
+
+async def _edit_targets(app, pool, row):
+    """Writes 'Result: WIN/LOSS' into the signal posts themselves. True only when the channel post (if any) was edited too."""
+    t = await _get_targets(pool, row["k"])
+    if not t:
+        return False
+    caption, msgs = t
+    new = caption + "\n\n" + result_line(row)
+    if len(html.unescape(re.sub(r"<[^>]+>", "", new))) > 1024:                 # Telegram caption limit: fall back to a reply
+        return False
+    any_ok, ch_ok, ch_seen = False, True, False
+    for chat, mid, private in msgs:
+        done = False
+        for _ in range(2):
+            try:
+                await app.bot.edit_message_caption(chat_id=chat, message_id=mid, caption=new, parse_mode="HTML",
+                                                   reply_markup=KB if private else None)
+                done = True
+                break
+            except RetryAfter as exc:
+                ra = exc.retry_after
+                await asyncio.sleep(min((ra.total_seconds() if hasattr(ra, "total_seconds") else float(ra)) + 1, 60))
+            except BadRequest as exc:
+                if "not modified" in str(exc).lower():
+                    done = True
+                else:
+                    log.warning("result edit failed: %s", str(exc)[:80])
+                break
+            except TelegramError as exc:
+                log.warning("result edit failed: %s", type(exc).__name__)
+                break
+        any_ok = any_ok or done
+        if not private:
+            ch_seen, ch_ok = True, (ch_ok if ch_seen else True) and done
+        await asyncio.sleep(0.05)
+    return any_ok and ch_ok
 
 
 def reply_text(row):
@@ -496,7 +572,15 @@ async def _announce(app, pool):
         row = dict(r)
         png = _CHARTS.get(row["k"])
         ok, replied = False, False
-        ref = await _get_ref(pool, row["k"])
+        edited = False
+        try:                                                                    # result goes INTO the signal post itself
+            edited = await _edit_targets(app, pool, row)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("result edit crashed: %s", type(exc).__name__)
+        if edited:
+            ok = True
+            _CHARTS.pop(row["k"], None)
+        ref = None if edited else await _get_ref(pool, row["k"])
         if ref:                                                                 # result goes right UNDER its own signal
             replied = await _post_reply(app, ref, row, png)
             cid = await _channel_id(app)
