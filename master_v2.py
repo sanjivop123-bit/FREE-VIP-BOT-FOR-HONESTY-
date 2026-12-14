@@ -1287,6 +1287,7 @@ def strong_evaluate(candles):
     t5 = run._ema(k5, 9)[-1], run._ema(k5, 21)[-1], k5[-1]
     v5 = 1.0 if (t5[0] > t5[1] and t5[2] > t5[1]) else -1.0 if (t5[0] < t5[1] and t5[2] < t5[1]) else 0.0
     ms, madx, mag = _LEVELS.get(CFG.get("volume", 3), _LEVELS[3])
+    ms += int(os.environ.get("STRICT_EXTRA", "4") or 0)     # slightly stricter minimum strength; STRICT_EXTRA=0 = old behaviour
     adx, pdi, ndi = ad
     kk, dd = st
     mid, upb, lob = bb
