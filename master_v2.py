@@ -1832,8 +1832,8 @@ async def otc_pairs_sync(app):
             want = QX.otc_pairs()
             added = [p for p in want if p not in run.PAIRS]
             gone = [p for p in run.PAIRS if is_otc_pair(p) and p not in want]
-            if added or gone:                              # keep the rotation order of everything that stays
-                run.PAIRS[:] = [p for p in run.PAIRS if p not in gone] + added
+            if added or gone or any(not is_otc_pair(p) for p in run.PAIRS):   # keep the rotation order of everything that stays
+                run.PAIRS[:] = [p for p in run.PAIRS if is_otc_pair(p) and p not in gone] + added   # OTC only (owner request)
                 log.info("OTC pairs in the scan list: %d (added: %s | removed: %s)", len(want), ", ".join(added) or "-", ", ".join(gone) or "-")
         except Exception as exc:  # noqa: BLE001 - Quotex not ready yet / session issue: try again next round
             log.warning("OTC pair sync skipped: %s", str(exc)[:120])
@@ -2259,6 +2259,7 @@ async def master_boot(app):
         await cfg_save(app)
     run.COOLDOWN_MIN["1min"] = run.COOLDOWN_MIN["5min"] = 5          # per-pair signal cooldown restored
     CFG.setdefault("vals", {})["cool1"] = 5
+    run.PAIRS[:] = [p for p in run.PAIRS if is_otc_pair(p)]     # OTC only; the OTC sync fills the list
     app.bot_data["otc_boot"] = asyncio.get_running_loop().create_task(otc_boot(app))     # OTC data: stream + paced REST
     if USE_QX:
         app.bot_data["otc_sync_task"] = asyncio.get_running_loop().create_task(run._forever("otc_sync", otc_pairs_sync, app))
