@@ -13,6 +13,7 @@ Settings are stored in PostgreSQL (table bot_engine_state, key master_cfg). With
 """
 import asyncio
 import html
+import live_candles
 import importlib.util
 import contextvars
 import json
@@ -1705,6 +1706,7 @@ class QuotexData:
                     await asyncio.wait_for(self.client.disconnect(), 10)
                 except Exception:  # noqa: BLE001
                     pass
+            live_candles.patch(Client)
             self.client = Client(ssid=QX_SSID, is_demo=QX_DEMO, auto_reconnect=True)
             ok = await asyncio.wait_for(self.client.connect(), 90)
             if not ok and await _qx_auto_login():
@@ -1744,8 +1746,8 @@ class QuotexData:
         rows = {}
         for c in candles or []:
             t = int(c.timestamp.timestamp())
-            rows[t] = {"t": datetime.fromtimestamp(t, tz=timezone.utc), "o": float(c.open), "h": float(c.high),
-                       "l": float(c.low), "c": float(c.close)}
+            o, h, l, cl = live_candles.fix_row(float(c.open), float(c.high), float(c.low), float(c.close))
+            rows[t] = {"t": datetime.fromtimestamp(t, tz=timezone.utc), "o": o, "h": h, "l": l, "c": cl}
         return [rows[k] for k in sorted(rows)]
 
     async def candles(self, pair, count=300, give_up_at=None):
@@ -1759,6 +1761,10 @@ class QuotexData:
             raise RuntimeError(f"{pair} is not a live pair on Quotex")
         if not info["open"]:
             raise RuntimeError(f"{pair} is closed on Quotex")
+        live = live_candles.get(info["sym"], count)
+        if live:
+            self._stale_n = 0
+            return live
 
         def fresh(rows):
             return bool(rows) and rows[-1]["t"].timestamp() >= (int(time.time()) // 60) * 60 - 120
@@ -2230,6 +2236,16 @@ async def force_off_at_boot(app):
         log.warning("could not force the engine off: %s", type(exc).__name__)
 
 
+def _live_symbols():
+    """Quotex symbols of the open pairs in the scan list."""
+    out = []
+    for p in run.PAIRS:
+        i = QX.otc.get(p.upper()) if is_otc_pair(p) else QX.live.get(p.replace("/", "").upper())
+        if i and i.get("open"):
+            out.append(i["sym"])
+    return out
+
+
 async def master_boot(app):
     while app.bot_data.get("store") is None or not app.running:
         await asyncio.sleep(2)
@@ -2257,6 +2273,7 @@ async def master_boot(app):
     asyncio.get_running_loop().create_task(force_off_at_boot(app))
     if USE_QX:
         app.bot_data["otc_sync_task"] = asyncio.get_running_loop().create_task(run._forever("otc_sync", otc_pairs_sync, app))
+        app.bot_data["live_task"] = asyncio.get_running_loop().create_task(live_candles.maintain(QX, _live_symbols))
     app.bot_data["rotate_task"] = asyncio.get_running_loop().create_task(run._forever("rotate", rotate_loop, app))
     app.bot_data["master_task"] = asyncio.get_running_loop().create_task(run._forever("promo", promo_loop, app))
     if sm is not None:
