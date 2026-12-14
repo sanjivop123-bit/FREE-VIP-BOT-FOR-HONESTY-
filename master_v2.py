@@ -1778,7 +1778,7 @@ class QuotexData:
                 rows = []
         if not fresh(rows):
             self._stale_n = getattr(self, "_stale_n", 0) + 1
-            if self._stale_n >= 15 and time.time() - getattr(self, "_rc_t", 0) > 600:
+            if self._stale_n >= 15 and time.time() - getattr(self, "_rc_t", 0) > 20:
                 self._stale_n, self._rc_t = 0, time.time()
                 log.warning("Quotex feed stale 15x in a row - reconnecting")
                 try:
