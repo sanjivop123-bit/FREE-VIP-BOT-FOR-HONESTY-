@@ -1778,7 +1778,7 @@ class QuotexData:
                 rows = []
         if not fresh(rows):
             self._stale_n = getattr(self, "_stale_n", 0) + 1
-            if self._stale_n >= 15 and time.time() - getattr(self, "_rc_t", 0) > 20:
+            if self._stale_n >= 15 and time.time() - getattr(self, "_rc_t", 0) > 600:
                 self._stale_n, self._rc_t = 0, time.time()
                 log.warning("Quotex feed stale 15x in a row - reconnecting")
                 try:
@@ -2251,6 +2251,8 @@ async def master_boot(app):
         CFG["vals"]["cool1"] = 5
         SETTINGS["cool1"][3](5)
         await cfg_save(app)
+    run.COOLDOWN_MIN["1min"] = run.COOLDOWN_MIN["5min"] = 0          # per-pair signal cooldown removed (owner request)
+    CFG.setdefault("vals", {})["cool1"] = 0
     app.bot_data["otc_boot"] = asyncio.get_running_loop().create_task(otc_boot(app))     # OTC data: stream + paced REST
     asyncio.get_running_loop().create_task(force_off_at_boot(app))
     if USE_QX:
