@@ -16,7 +16,7 @@ def _rsi(v, n=14):
 
 
 def detect(c):
-    """(side, kind) or None."""
+    """(side, kind, reason) or None."""
     a = _atr(c)
     if a <= 0:
         return None
@@ -28,16 +28,20 @@ def detect(c):
     box = c[-31:-1]
     hi, lo = max(x["h"] for x in box), min(x["l"] for x in box)
     if hi - lo <= 8 * a:
-        if body >= 0.6 and last["c"] > hi + 0.2 * a:
-            return 1, "Breakout"
-        if body <= -0.6 and last["c"] < lo - 0.2 * a:
-            return -1, "Breakout"
+        if body >= 0.65 and last["c"] > hi + 0.25 * a:
+            return 1, "Breakout", (f"price closed {(last['c'] - hi) / a:.1f}x ATR above the 30-candle high "
+                                   f"with a strong bullish candle ({body:.0%} body)")
+        if body <= -0.65 and last["c"] < lo - 0.25 * a:
+            return -1, "Breakout", (f"price closed {(lo - last['c']) / a:.1f}x ATR below the 30-candle low "
+                                    f"with a strong bearish candle ({-body:.0%} body)")
     move = closes[-3] - closes[-33]
     rsis = [_rsi(closes[:len(closes) - i]) for i in range(1, 6)]
-    if move <= -4 * a and min(rsis) < 30 and body >= 0.5 and last["c"] > prev["h"] and min(x["l"] for x in c[-4:]) <= lo:
-        return 1, "Reversal"
-    if move >= 4 * a and max(rsis) > 70 and body <= -0.5 and last["c"] < prev["l"] and max(x["h"] for x in c[-4:]) >= hi:
-        return -1, "Reversal"
+    if move <= -4 * a and min(rsis) < 30 and body >= 0.55 and last["c"] > prev["h"] and min(x["l"] for x in c[-4:]) <= lo:
+        return 1, "Reversal", (f"after a {-move / a:.1f}x ATR fall, RSI was oversold ({min(rsis):.0f}) "
+                               "and a bullish candle closed above the previous high")
+    if move >= 4 * a and max(rsis) > 70 and body <= -0.55 and last["c"] < prev["l"] and max(x["h"] for x in c[-4:]) >= hi:
+        return -1, "Reversal", (f"after a {move / a:.1f}x ATR rise, RSI was overbought ({max(rsis):.0f}) "
+                                "and a bearish candle closed below the previous low")
     return None
 
 
@@ -50,9 +54,10 @@ def apply(candles, res, pair="?"):
         if time.time() - _LAST.get(pair, 0) < 600:
             return None
         _LAST[pair] = time.time()
-        side, kind = hit
+        side, kind, why = hit
         return {"score": 5 * side, "direction": "CALL" if side > 0 else "PUT", "flat": False,
-                "analysis": "SHORT: " + kind + (" up" if side > 0 else " down"), "strength": 80}
+                "analysis": "SHORT: " + kind + (" up" if side > 0 else " down") + " - " + why,
+                "strength": 80}
     if res and res.get("score"):
         side = 1 if res["score"] > 0 else -1
         r = _rsi(closes)
