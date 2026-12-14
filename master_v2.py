@@ -2225,17 +2225,6 @@ async def on_result_btn(update, context):
 
 
 # ----------------------------- hooks into the bot -----------------------------
-async def force_off_at_boot(app):
-    """Only the admin starts the engine: after every start / restart / wake-up it begins STOPPED."""
-    await asyncio.sleep(12)
-    try:
-        if run.engine_on(app):
-            await _o_set_engine(app, False)
-            log.info("engine forced OFF after boot: the admin must press Start")
-    except Exception as exc:  # noqa: BLE001
-        log.warning("could not force the engine off: %s", type(exc).__name__)
-
-
 def _live_symbols():
     """Quotex symbols of the open pairs in the scan list."""
     out = []
@@ -2270,7 +2259,6 @@ async def master_boot(app):
     run.COOLDOWN_MIN["1min"] = run.COOLDOWN_MIN["5min"] = 0          # per-pair signal cooldown removed (owner request)
     CFG.setdefault("vals", {})["cool1"] = 0
     app.bot_data["otc_boot"] = asyncio.get_running_loop().create_task(otc_boot(app))     # OTC data: stream + paced REST
-    asyncio.get_running_loop().create_task(force_off_at_boot(app))
     if USE_QX:
         app.bot_data["otc_sync_task"] = asyncio.get_running_loop().create_task(run._forever("otc_sync", otc_pairs_sync, app))
         app.bot_data["live_task"] = asyncio.get_running_loop().create_task(live_candles.maintain(QX, _live_symbols))
