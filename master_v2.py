@@ -1835,7 +1835,8 @@ async def otc_pairs_sync(app):
             await QX._refresh()
             want = QX.otc_pairs()
             added = [p for p in want if p not in run.PAIRS]
-            gone = [p for p in run.PAIRS if is_otc_pair(p) and p not in want]
+            pend = {s["pair"] for s in PENDING}          # a pair with an unsettled signal stays in the scan list until its result is recorded
+            gone = [p for p in run.PAIRS if is_otc_pair(p) and p not in want and p not in pend]
             if added or gone or any(not is_otc_pair(p) for p in run.PAIRS):   # keep the rotation order of everything that stays
                 run.PAIRS[:] = [p for p in run.PAIRS if is_otc_pair(p) and p not in gone] + added   # OTC only (owner request)
                 log.info("OTC pairs in the scan list: %d (added: %s | removed: %s)", len(want), ", ".join(added) or "-", ", ".join(gone) or "-")
