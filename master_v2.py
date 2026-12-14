@@ -14,6 +14,7 @@ Settings are stored in PostgreSQL (table bot_engine_state, key master_cfg). With
 import asyncio
 import html
 import live_candles
+import reversal_breakout
 import importlib.util
 import contextvars
 import json
@@ -1535,7 +1536,10 @@ except Exception:  # noqa: BLE001 - module missing: bot behaves exactly as befor
 
 def gated_evaluate(candles):
     res = strong_evaluate(candles) if _signal_window_ok(pair=_CUR.get()) else None
-    return _sv2.filter_result(candles, res, _CUR.get() or "?") if _sv2 else res
+    res = _sv2.filter_result(candles, res, _CUR.get() or "?") if _sv2 else res
+    if not _signal_window_ok(pair=_CUR.get()):
+        return res
+    return reversal_breakout.apply(candles, res, _CUR.get() or "?")
 
 
 run.evaluate, run.td_candles, run.safe_check, run.set_engine = gated_evaluate, td_candles, safe_check, set_engine
