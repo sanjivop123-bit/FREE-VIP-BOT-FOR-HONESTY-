@@ -1287,7 +1287,7 @@ def strong_evaluate(candles):
     t5 = run._ema(k5, 9)[-1], run._ema(k5, 21)[-1], k5[-1]
     v5 = 1.0 if (t5[0] > t5[1] and t5[2] > t5[1]) else -1.0 if (t5[0] < t5[1] and t5[2] < t5[1]) else 0.0
     ms, madx, mag = _LEVELS.get(CFG.get("volume", 3), _LEVELS[3])
-    ms += int(os.environ.get("STRICT_EXTRA", "4") or 0)     # slightly stricter minimum strength; STRICT_EXTRA=0 = old behaviour
+    ms += int(os.environ.get("STRICT_EXTRA", "6") or 0)     # slightly stricter minimum strength; STRICT_EXTRA=0 = old behaviour
     adx, pdi, ndi = ad
     kk, dd = st
     mid, upb, lob = bb
@@ -2257,8 +2257,8 @@ async def master_boot(app):
         CFG["vals"]["cool1"] = 5
         SETTINGS["cool1"][3](5)
         await cfg_save(app)
-    run.COOLDOWN_MIN["1min"] = run.COOLDOWN_MIN["5min"] = 0          # per-pair signal cooldown removed (owner request)
-    CFG.setdefault("vals", {})["cool1"] = 0
+    run.COOLDOWN_MIN["1min"] = run.COOLDOWN_MIN["5min"] = 5          # per-pair signal cooldown restored
+    CFG.setdefault("vals", {})["cool1"] = 5
     app.bot_data["otc_boot"] = asyncio.get_running_loop().create_task(otc_boot(app))     # OTC data: stream + paced REST
     if USE_QX:
         app.bot_data["otc_sync_task"] = asyncio.get_running_loop().create_task(run._forever("otc_sync", otc_pairs_sync, app))
