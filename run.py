@@ -878,8 +878,38 @@ async def scheduler_loop(app):
                 d["jobq"].put_nowait((-TF_SECONDS[tf], b, next(seq), pair, tf))
 
 
+JOB_TIMEOUT = 150  # seconds: one scan job may never hold a worker longer than this
+
+
+def _where(task):
+    """Chain of awaits a task is currently sitting in, for the log."""
+    coro, out = task.get_coro(), []
+    while coro is not None and hasattr(coro, "cr_frame"):
+        if coro.cr_frame is not None:
+            out.append(f"{coro.cr_frame.f_code.co_name}:{coro.cr_frame.f_lineno}")
+        coro = coro.cr_await
+    return " > ".join(out)
+
+
+async def _scan_job(app, pair, tf, boundary):
+    d = app.bot_data
+    setup, note = await safe_check(app, pair, tf, expected_open=boundary - TF_SECONDS[tf],
+                                   give_up_at=boundary + max_delay(tf) - 3)
+    st = _stats(app)
+    st["scans"] += 1
+    st["last_scan"][tf] = _now()
+    d.setdefault("notes", {})[(pair, tf)] = (_now(), note)
+    log.debug("scan: %s", note)
+    if setup:
+        try:
+            await dispatch(app, setup)
+        except Exception as exc:  # noqa: BLE001
+            log.error("dispatch failed: %s", type(exc).__name__)
+
+
 async def worker_loop(app):
-    """Takes one job at a time; the rate limiter decides when each API call may go out."""
+    """Takes one job at a time; the rate limiter decides when each API call may go out.
+    Each job runs in its own task, so a hung or cancelled data request cannot stop the worker."""
     d = app.bot_data
     while True:
         _prio, boundary, _n, pair, tf = await d["jobq"].get()
@@ -892,18 +922,19 @@ async def worker_loop(app):
             continue
         if d.get("seen", {}).get((pair, tf)) == boundary - TF_SECONDS[tf]:
             continue                    # this candle was already analysed: do not spend an API request on it
-        setup, note = await safe_check(app, pair, tf, expected_open=boundary - TF_SECONDS[tf],
-                                       give_up_at=boundary + max_delay(tf) - 3)
-        st = _stats(app)
-        st["scans"] += 1
-        st["last_scan"][tf] = _now()
-        d.setdefault("notes", {})[(pair, tf)] = (_now(), note)
-        log.debug("scan: %s", note)
-        if setup:
-            try:
-                await dispatch(app, setup)
-            except Exception as exc:  # noqa: BLE001
-                log.error("dispatch failed: %s", type(exc).__name__)
+        job = asyncio.ensure_future(_scan_job(app, pair, tf, boundary))
+        try:
+            done, _ = await asyncio.wait({job}, timeout=JOB_TIMEOUT)
+        except asyncio.CancelledError:
+            job.cancel()
+            raise
+        if not done:
+            log.error("scan job hung: %s %s at %s", pair, tf, _where(job))
+            job.cancel()
+        elif job.cancelled():
+            log.error("scan job was cancelled by the data library: %s %s", pair, tf)
+        elif job.exception() is not None:
+            log.error("scan job failed: %s %s (%s)", pair, tf, type(job.exception()).__name__)
 
 
 async def sender_loop(app):
