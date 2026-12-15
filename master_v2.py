@@ -1528,6 +1528,10 @@ def _signal_window_ok(n=None, pair=None):
     return a <= h < b
 
 
+try:
+    import swarm as _swarm
+except Exception:  # noqa: BLE001 - module missing: bot behaves exactly as before
+    _swarm = None
 try:                                                # strict_v2: extra gates that only REMOVE signals (env STRICT_V2=0 turns it off)
     import strict_v2 as _sv2
 except Exception:  # noqa: BLE001 - module missing: bot behaves exactly as before
@@ -1535,6 +1539,11 @@ except Exception:  # noqa: BLE001 - module missing: bot behaves exactly as befor
 
 
 def gated_evaluate(candles):
+    if _swarm is not None:                                # swarm voting: SHADOW only, never changes the signal (env SWARM=0 turns it off)
+        try:
+            _swarm.shadow(candles, _CUR.get() or "?")
+        except Exception:  # noqa: BLE001
+            pass
     res = strong_evaluate(candles) if _signal_window_ok(pair=_CUR.get()) else None
     res = _sv2.filter_result(candles, res, _CUR.get() or "?") if _sv2 else res
     if not _signal_window_ok(pair=_CUR.get()):
