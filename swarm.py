@@ -127,6 +127,10 @@ def _writer():
 
 def shadow(candles, pair):
     """Called on every scan; records votes and settles old ones. Never changes the real signal."""
+    try:
+        shadow5(candles, pair)
+    except Exception:  # noqa: BLE001 - 5M shadow must never touch the live bot
+        pass
     if not ON or not candles or len(candles) < 60 or not os.environ.get("DATABASE_URL"):
         return
     now, px = time.time(), candles[-1]["c"]
@@ -154,3 +158,65 @@ def shadow(candles, pair):
     if ratio >= MIN_RATIO or ratio <= 1 - MIN_RATIO:
         with _LOCK:
             _PEND[pair] = {"t": now, "px": px, "side": "CALL" if ratio >= 0.5 else "PUT", "up": up, "dn": dn, "ratio": ratio}
+
+
+# ---- 5-minute trend shadow test: same swarm vote, but only WITH the 20/55 EMA trend, settled after 5 min -> table swarm_shadow_5m
+EXPIRY5 = 300
+_PEND5, _SEEN5, _Q5, _STAT5, _STARTED5 = {}, {}, queue.Queue(), {"n": 0, "w": 0, "l": 0}, [False]
+
+
+def _writer5():
+    import asyncpg
+    dsn = _clean(os.environ.get("DATABASE_URL", ""))
+
+    async def main():
+        conn, loop = None, asyncio.get_running_loop()
+        while True:
+            row = await loop.run_in_executor(None, _Q5.get)
+            try:
+                if conn is None:
+                    conn = await asyncpg.connect(dsn)
+                    await conn.execute("CREATE TABLE IF NOT EXISTS swarm_shadow_5m (ts BIGINT, pair TEXT, side TEXT, up_votes INT, "
+                                       "down_votes INT, ratio REAL, entry DOUBLE PRECISION, exit_px DOUBLE PRECISION, result TEXT)")
+                await conn.execute("INSERT INTO swarm_shadow_5m VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)", *row)
+            except Exception as exc:  # noqa: BLE001 - shadow data only
+                log.warning("swarm5m: db write failed (%s)", type(exc).__name__)
+                conn = None
+                await asyncio.sleep(20)
+
+    asyncio.run(main())
+
+
+def shadow5(candles, pair):
+    if not ON or not candles or len(candles) < 60 or not os.environ.get("DATABASE_URL"):
+        return
+    now, px = time.time(), candles[-1]["c"]
+    with _LOCK:
+        if not _STARTED5[0]:
+            _STARTED5[0] = True
+            threading.Thread(target=_writer5, daemon=True, name="swarm5-writer").start()
+        p = _PEND5.get(pair)
+        if p and now - p["t"] >= EXPIRY5:
+            del _PEND5[pair]
+            res = "D" if px == p["px"] else ("W" if (px > p["px"]) == (p["side"] == "CALL") else "L")
+            _Q5.put((int(p["t"]), pair, p["side"], p["up"], p["dn"], p["ratio"], p["px"], px, res))
+            _STAT5["n"] += 1
+            _STAT5["w"] += res == "W"
+            _STAT5["l"] += res == "L"
+            if _STAT5["n"] % 25 == 0:
+                log.info("swarm5m shadow: %d settled, %d win, %d loss", _STAT5["n"], _STAT5["w"], _STAT5["l"])
+        if pair in _PEND5 or now - _SEEN5.get(pair, 0) < 30:
+            return
+        _SEEN5[pair] = now
+    cl = [x["c"] for x in candles]
+    trend = _sgn(_ema(cl, 20)[-1] - _ema(cl, 55)[-1])
+    if trend == 0:
+        return
+    up, dn = vote(candles)
+    if up + dn == 0:
+        return
+    ratio = up / (up + dn)
+    side = "CALL" if ratio >= MIN_RATIO else ("PUT" if ratio <= 1 - MIN_RATIO else None)
+    if side and (trend > 0) == (side == "CALL"):
+        with _LOCK:
+            _PEND5[pair] = {"t": now, "px": px, "side": side, "up": up, "dn": dn, "ratio": ratio}
