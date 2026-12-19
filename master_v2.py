@@ -15,6 +15,7 @@ import asyncio
 import html
 import live_candles
 import reversal_breakout
+import candle_pressure
 import importlib.util
 import contextvars
 import json
@@ -1548,7 +1549,7 @@ def gated_evaluate(candles):
     res = _sv2.filter_result(candles, res, _CUR.get() or "?") if _sv2 else res
     if not _signal_window_ok(pair=_CUR.get()):
         return res
-    return reversal_breakout.apply(candles, res, _CUR.get() or "?")
+    return candle_pressure.apply(candles, reversal_breakout.apply(candles, res, _CUR.get() or "?"), _CUR.get() or "?")
 
 
 run.evaluate, run.td_candles, run.safe_check, run.set_engine = gated_evaluate, td_candles, safe_check, set_engine
