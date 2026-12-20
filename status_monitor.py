@@ -139,6 +139,8 @@ async def _get_ref(pool, key):
 
 
 async def _channel_id(app):
+    if not CHANNEL:
+        return None
     if "id" not in _CH_ID:
         try:
             _CH_ID["id"] = (await app.bot.get_chat(CHANNEL)).id
@@ -252,7 +254,7 @@ async def _post_reply(app, ref, row, png):
 
 async def record_result(app, sig, res, candles=None, z=None):
     """res: W (win) / L (loss) / D (closed at entry price) / X (market data never arrived)."""
-    if not CHANNEL or POOL_FN is None:
+    if POOL_FN is None:
         return
     pool = POOL_FN(app)
     if pool is None:
@@ -475,6 +477,8 @@ async def check_channel(app):
 
 
 async def _post(app, text):
+    if not CHANNEL:                       # no separate channel: results are shown only under each signal
+        return True
     try:
         await app.bot.send_message(CHANNEL, html.escape(text), parse_mode="HTML")
         return True
@@ -488,6 +492,8 @@ async def _post(app, text):
 
 
 async def _post_photo(app, png, caption):
+    if not CHANNEL:
+        return True
     try:
         await app.bot.send_photo(CHANNEL, png, caption=html.escape(caption), parse_mode="HTML")
         return True
@@ -658,7 +664,9 @@ async def _cycle(app, pending, st):
     await _rehydrate(pool, pending)
     await _expire_stale(pool, pending)
     now = time.time()
-    if st["ok"] is None or now - st["at"] >= (1800 if st["ok"] else 60):
+    if not CHANNEL:
+        st.update(ok=True, at=now)
+    elif st["ok"] is None or now - st["at"] >= (1800 if st["ok"] else 60):
         ok, msg = await check_channel(app)
         if ok != st["ok"]:
             log.warning("status monitor channel check: %s", msg)
@@ -672,9 +680,7 @@ async def _cycle(app, pending, st):
 
 async def monitor_loop(app, pending):
     if not CHANNEL:
-        log.info("status monitor is OFF (SM_CHANNEL_ID not set)")
-        while True:
-            await asyncio.sleep(3600)
+        log.info("status monitor: no separate channel - WIN/LOSS result goes under each signal")
     st = {"ok": None, "at": 0.0}
     while True:
         try:
@@ -683,12 +689,18 @@ async def monitor_loop(app, pending):
             raise
         except Exception as exc:  # noqa: BLE001  - the signal bot must never be affected
             log.warning("status monitor cycle failed: %s", type(exc).__name__)
-        await asyncio.sleep(20)
+        await asyncio.sleep(5)
 
 
 async def status_text(app, test=False):
     if not CHANNEL:
-        return "📡 Status monitor: OFF\nAdd SM_CHANNEL_ID in Render (channel id or @username) and redeploy."
+        pool = POOL_FN(app) if POOL_FN else None
+        lines = ["📡 Result monitor: ON", "WIN/LOSS result is written under each signal after the expiry (no separate channel)."]
+        if pool is not None:
+            await _ensure(pool)
+            c = _counts(await _window(pool))
+            lines.append(f"Session: ✅ {c['WIN']} | ❌ {c['LOSS']} | ⏳ {c['PENDING']} | ⚠️ {c['UNKNOWN']}")
+        return "\n".join(lines)
     ok, msg = await check_channel(app)
     pool = POOL_FN(app) if POOL_FN else None
     lines = ["📡 Status monitor: ON", f"Channel: {CHANNEL}",
