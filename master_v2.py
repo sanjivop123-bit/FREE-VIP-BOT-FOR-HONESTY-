@@ -35,6 +35,10 @@ from telegram.ext import ExtBot
 from telegram.ext import (ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, MessageHandler, filters)
 
 HERE = Path(__file__).resolve().parent
+try:                                   # Termux: the real "playwright" cannot be installed; api_quotex only imports it, so a stub is enough
+    import playwright  # noqa: F401
+except Exception:  # noqa: BLE001
+    sys.path.append(str(HERE / "termux_stubs"))
 _spec = importlib.util.spec_from_file_location("run_mod", HERE / "run.py")
 run = importlib.util.module_from_spec(_spec)
 sys.modules["run_mod"] = run
