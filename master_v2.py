@@ -45,6 +45,14 @@ run._find_photo = lambda: WELCOME_PHOTO if WELCOME_PHOTO.is_file() else None
 bot_main = run.bot_main
 log = run.log
 STARTED = time.time()
+import localdb
+
+
+def _rpool(app):
+    """Database for WIN/LOSS results: PostgreSQL when it is connected, otherwise a local file (works in Termux)."""
+    pool = run._pool(app)
+    return pool if pool is not None else localdb.get()
+
 
 DEFAULT_PROMO = """🔥 <b>WELCOME TO OUR ADVANCED SIGNAL COMMUNITY!</b>
 
@@ -1258,7 +1266,7 @@ _CUR = contextvars.ContextVar("cur_pair", default=None)
 _APP = None
 try:                                   # optional add-on: signal status monitor (status_monitor.py)
     import status_monitor as sm
-    sm.POOL_FN = run._pool
+    sm.POOL_FN = _rpool
     sm.RENDER, sm.TZ_OFFSET = run.render_chart, run.UTC_OFFSET_MIN
     sm.KB = run.STOP_KB
 except Exception as _exc:  # noqa: BLE001
@@ -2161,7 +2169,7 @@ async def settle_pair(pair, candles):
             await _sm_result(sig, "D", candles, z)
             continue
         won = (z["c"] > a["o"]) if sig["dir"] == "CALL" else (z["c"] < a["o"])
-        pool = run._pool(_APP)
+        pool = _rpool(_APP)
         if pool is not None:
             await ensure_outcomes(pool)
             await pool.execute("INSERT INTO master_outcomes (k, pair, r, ts) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
@@ -2174,7 +2182,7 @@ def _verdict(w, l):
 
 
 async def results_text(app, hours=24):
-    pool = run._pool(app)
+    pool = _rpool(app)
     if pool is None:
         return "Results need PostgreSQL (DATABASE_URL)."
     await ensure_outcomes(pool)
