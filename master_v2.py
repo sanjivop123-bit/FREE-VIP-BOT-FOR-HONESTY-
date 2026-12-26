@@ -1551,7 +1551,22 @@ except Exception:  # noqa: BLE001 - module missing: bot behaves exactly as befor
     _sv2 = None
 
 
+try:                                                # price_action_brain: NO indicators - structure, momentum, S/R, reversals (env BRAIN=0 = old indicator strategy)
+    import price_action_brain as _brain
+except Exception:  # noqa: BLE001
+    _brain = None
+BRAIN_ON = os.environ.get("BRAIN", "1").strip() != "0"
+
+
 def gated_evaluate(candles):
+    if _brain is not None and BRAIN_ON:
+        if not _signal_window_ok(pair=_CUR.get()):
+            return None
+        try:
+            return _brain.evaluate(candles, _CUR.get() or "?")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("price_action_brain failed on %s: %r", _CUR.get(), exc)
+            return None
     if _swarm is not None:                                # swarm voting: SHADOW only, never changes the signal (env SWARM=0 turns it off)
         try:
             _swarm.shadow(candles, _CUR.get() or "?")
