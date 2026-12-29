@@ -1555,10 +1555,24 @@ try:                                                # price_action_brain: NO ind
     import price_action_brain as _brain
 except Exception:  # noqa: BLE001
     _brain = None
-BRAIN_ON = os.environ.get("BRAIN", "1").strip() != "0"
+_BRAIN_MODE = os.environ.get("BRAIN", "otc").strip().lower()      # otc (default) = the OTC bot strategy | 1 = price_action_brain | 0 = old indicator strategy
+BRAIN_ON = _BRAIN_MODE in ("1", "pa")
+try:                                                               # otc_brain: OTC-SIGNALS trend-momentum + reversal engines (own brain, no AI)
+    import otc_brain as _otc
+except Exception as _exc:  # noqa: BLE001
+    _otc = None
+    log.warning("otc_brain could not be loaded (%r) - falling back to the older strategy", _exc)
 
 
 def gated_evaluate(candles):
+    if _BRAIN_MODE == "otc" and _otc is not None:
+        if not _signal_window_ok(pair=_CUR.get()):
+            return None
+        try:
+            return _otc.evaluate(candles, _CUR.get() or "?")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("otc_brain failed on %s: %r", _CUR.get(), exc)
+            return None
     if _brain is not None and BRAIN_ON:
         if not _signal_window_ok(pair=_CUR.get()):
             return None
